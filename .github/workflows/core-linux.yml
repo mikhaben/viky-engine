@@ -1,0 +1,63 @@
+name: Core (Linux)
+
+# Portability insurance for VikyEngineCore, made mechanical rather than conventional.
+#
+# The job does NOT build this package. `swift build --target VikyEngineCore` would still resolve
+# the whole manifest's dependency graph, and FluidAudio carries C/C++ targets that do not build on
+# Linux — the run would fail for reasons unrelated to Core's purity. Instead the workflow copies
+# Core's sources beside a generated, dependency-free manifest and builds that. Purity is then
+# structural: the scratch graph has no Apple manifests left to resolve.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package-layout:
+    runs-on: ubuntu-latest
+    container: swift:6.2
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install Python
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3
+
+      - name: Check package layout
+        run: |
+          python3 scripts/check-package-layout.py
+          python3 scripts/test-package-layout.py
+
+  build-core:
+    runs-on: ubuntu-latest
+    container: swift:6.0
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Assemble a Core-only scratch package
+        run: |
+          mkdir -p /tmp/core-pkg
+          cp -R Sources/VikyEngineCore /tmp/core-pkg/Sources-VikyEngineCore
+          cat > /tmp/core-pkg/Package.swift <<'EOF'
+          // swift-tools-version: 6.0
+          import PackageDescription
+
+          let package = Package(
+              name: "core-only",
+              // Ignored on Linux, but it keeps the scratch manifest faithful to the real one — and
+              // lets this whole step be re-run locally on macOS, where the default floor would be
+              // old enough to reject AsyncStream.
+              platforms: [.macOS(.v15)],
+              products: [.library(name: "VikyEngineCore", targets: ["VikyEngineCore"])],
+              targets: [.target(name: "VikyEngineCore", path: "Sources-VikyEngineCore")]
+          )
+          EOF
+
+      - name: Build VikyEngineCore
+        working-directory: /tmp/core-pkg
+        run: swift build

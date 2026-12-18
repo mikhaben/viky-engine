@@ -1,0 +1,4 @@
+module VikyBridge {
+    header "VikyBridge.h"
+    export *
+}

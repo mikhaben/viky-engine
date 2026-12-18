@@ -1,0 +1,19 @@
+[package]
+name = "viky-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+local = ["dep:viky-local"]
+
+[dependencies]
+viky-audio.workspace = true
+viky-core.workspace = true
+viky-local = { workspace = true, optional = true }
+viky-meeting.workspace = true
+viky-stt.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "viky-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+viky-audio.workspace = true
+viky-core.workspace = true
+viky-meeting = { workspace = true, features = ["core"] }
+viky-models.workspace = true
+viky-stt = { workspace = true, features = ["core"] }
+viky-tts = { workspace = true, features = ["core"] }
+
+[lints]
+workspace = true

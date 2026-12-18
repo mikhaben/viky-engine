@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/viky-audio",
+    "crates/viky-cli",
+    "crates/viky-core",
+    "crates/viky-ffi",
+    "crates/viky-local",
+    "crates/viky-meeting",
+    "crates/viky-models",
+    "crates/viky-stt",
+    "crates/viky-tts",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace.dependencies]
+viky-audio = { path = "crates/viky-audio" }
+viky-core = { path = "crates/viky-core" }
+viky-local = { path = "crates/viky-local" }
+viky-meeting = { path = "crates/viky-meeting" }
+viky-models = { path = "crates/viky-models" }
+viky-stt = { path = "crates/viky-stt" }
+viky-tts = { path = "crates/viky-tts" }
+
+[workspace.lints.rust]
+unreachable_pub = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+allow_attributes_without_reason = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

@@ -1,0 +1,230 @@
+import Foundation
+import VikyEngineAppleSTTSupport
+import VikyEngineAppleSupport
+import VikyEngineCore
+
+public struct RustCloudSTTEngine: STTEngine {
+    public enum Route: Sendable {
+        case openAICompatible(STTWireDescriptor, baseURL: URL, model: String)
+        case elevenLabs(model: String)
+        case xai
+    }
+
+    public typealias Send = @Sendable (URLRequest, Duration) async throws -> Data
+    public typealias RetryWait = @Sendable (Duration) async throws -> Void
+
+    public let id: ModuleID
+    public let capabilities: STTCapabilities
+
+    private let work: RecognitionConfig.Work
+    private let languages: STTLanguageSupport
+    private let model: String?
+    private let requiresKey: Bool
+    private let privateParts: PrivateURLParts
+    private let apiKey: String
+    private let hints: STTHintStore
+    private let compress: Bool
+    private let speechDetector: RecognitionSpeechDetector?
+    private let send: Send
+    private let retryWait: RetryWait
+
+    public init(
+        route: Route, apiKey: String, hints: STTHintStore = STTHintStore(), compress: Bool = true,
+        speechDetector: RecognitionSpeechDetector? = nil,
+        send: @escaping Send = { request, timeout in
+            try await STTHTTP.sendOnce(request, timeout: timeout, module: .stt)
+        },
+        retryWait: @escaping RetryWait = { try await Task.sleep(for: $0) }
+    ) {
+        switch route {
+        case .openAICompatible(let descriptor, let baseURL, let model):
+            let (bareURL, privateParts) = PrivateURLParts.split(baseURL)
+            id = ModuleID(rawValue: "openai-compatible")
+            work = .openAICompatible(descriptor, baseURL: bareURL)
+            languages = descriptor.languageSupport
+            requiresKey = descriptor.requiresKey
+            self.privateParts = privateParts
+            self.model = model
+        case .elevenLabs(let model):
+            id = ModuleID(rawValue: "elevenlabs")
+            work = .elevenLabs
+            languages = .elevenLabs
+            requiresKey = true
+            privateParts = PrivateURLParts()
+            self.model = model
+        case .xai:
+            id = ModuleID(rawValue: "xai")
+            work = .xai
+            languages = .xai
+            requiresKey = true
+            privateParts = PrivateURLParts()
+            model = nil
+        }
+        capabilities = STTCapabilities(
+            streaming: false, languages: languages.capabilityList, wantsSampleRate: 16_000)
+        self.apiKey = apiKey
+        self.hints = hints
+        self.compress = compress
+        self.speechDetector = speechDetector
+        self.send = send
+        self.retryWait = retryWait
+    }
+
+    public func isAvailable() async -> Bool {
+        !requiresKey || !apiKey.isEmpty
+    }
+
+    public func prepare() async throws(EngineFailure) {}
+
+    public func transcribe(_ audio: STTAudioSource) -> AsyncThrowingStream<STTResult, Error> {
+        let hints = hints.hints
+        return recognitionStream { _ in try await run(audio, hints: hints) }
+    }
+
+    private func run(_ audio: STTAudioSource, hints: STTHints) async throws -> STTResult {
+        let (samples, sampleRate) = try audio.completeTake(for: "RustCloudSTTEngine")
+        let take = try RecognitionTake(
+            RecognitionConfig(
+                work: work, sampleRate: sampleRate, hints: hints, languages: languages, model: model,
+                compress: compress, credentialAvailable: !apiKey.isEmpty, detector: speechDetector),
+            samples: samples)
+        return try await withThrowingTaskGroup(of: Arrival.self) { group in
+            defer { group.cancelAll() }
+            var uploads: [UInt32: EncodedPart] = [:]
+            var effects = take.opening
+            while true {
+                for effect in effects {
+                    switch effect {
+                    case .encode(let attempt, let range, let format):
+                        group.addTask {
+                            encode(Array(samples[range]), sampleRate: sampleRate, format: format, for: attempt)
+                        }
+                    case .send(let attempt, let upload):
+                        guard let part = uploads[attempt.part] else {
+                            preconditionFailure("a recognition take sent part \(attempt.part) before encoding it")
+                        }
+                        group.addTask { await answer(to: upload, part: part, sampleRate: sampleRate, for: attempt) }
+                    case .wait(let attempt, let seconds):
+                        group.addTask {
+                            try await retryWait(.seconds(seconds))
+                            return Arrival(input: .waitElapsed(attempt))
+                        }
+                    case .releasePayload(let part): uploads[part] = nil
+                    case .abortAttempt: continue
+                    case .finish(let completion): return try completion.get()
+                    case .decode, .abortDecode, .discardAudio, .update, .open, .sendText, .startAudio, .close:
+                        preconditionFailure("an upload recognition take asked for a local or realtime effect")
+                    }
+                }
+                guard let arrival = try await group.next() else {
+                    preconditionFailure("an upload recognition take stopped without a result")
+                }
+                if let part = arrival.encoded { uploads[part.number] = part }
+                effects =
+                    Task.isCancelled
+                    ? take.step(.cancel) : take.step(arrival.input, evidence: arrival.evidence)
+            }
+        }
+    }
+
+    private func encode(
+        _ samples: [Float], sampleRate: Double, format: RecognitionAudioFormat, for attempt: RecognitionAttempt
+    ) -> Arrival {
+        do {
+            let data =
+                switch format {
+                case .aac: try NativeRecognitionAudio.aac(from: samples, sampleRate: sampleRate)
+                case .wav, .pcm16: try RecognitionBytes.encoded(samples, sampleRate: sampleRate, format: format)
+                }
+            return Arrival(
+                input: .encoded(attempt, byteCount: data.count),
+                encoded: EncodedPart(number: attempt.part, data: data, samples: samples))
+        } catch {
+            return Arrival(input: .encodeFailed(attempt, "\(error)"))
+        }
+    }
+
+    private func answer(
+        to upload: RecognitionUpload, part: EncodedPart, sampleRate: Double, for attempt: RecognitionAttempt
+    ) async -> Arrival {
+        do {
+            let body = try await send(request(for: upload, audio: part.data), .seconds(upload.timeoutSeconds))
+            let evidence = await speechDetector?.evidence(in: part.samples, sampleRate: sampleRate)
+            return Arrival(input: .accepted(attempt, body), evidence: evidence ?? .unavailable)
+        } catch let failure as EngineFailure {
+            return Arrival(input: .refused(attempt, failure))
+        } catch is CancellationError {
+            return Arrival(input: .attemptCancelled(attempt))
+        } catch {
+            let failure = EngineFailure(
+                module: .stt, kind: .recoverable, code: "network",
+                message: "the transcription request failed before an answer arrived",
+                underlying: "\(type(of: error))", retryable: false)
+            return Arrival(input: .refused(attempt, failure))
+        }
+    }
+
+    private func request(for upload: RecognitionUpload, audio: Data) throws(EngineFailure) -> URLRequest {
+        guard let url = privateParts.restored(to: upload.url) else {
+            throw recognitionFailure(
+                code: "stt-invalid-url", message: "the transcription endpoint does not form a valid URL")
+        }
+        let boundary = "Boundary-\(UUID().uuidString)"
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.authorize(with: upload.credential, apiKey: apiKey)
+        request.httpBody = RecognitionBytes.formBody(
+            boundary: boundary, fields: upload.fields, format: upload.format, audio: audio)
+        return request
+    }
+}
+
+extension URLRequest {
+    mutating func authorize(with credential: RecognitionCredential, apiKey: String) {
+        switch credential {
+        case .none: return
+        case .bearer: setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        case .xiAPIKey: setValue(apiKey, forHTTPHeaderField: "xi-api-key")
+        }
+    }
+}
+
+private struct EncodedPart: Sendable {
+    let number: UInt32
+    let data: Data
+    let samples: [Float]
+}
+
+private struct Arrival: Sendable {
+    let input: RecognitionInput
+    var evidence = RecognitionEvidence.unavailable
+    var encoded: EncodedPart?
+}
+
+private struct PrivateURLParts: Sendable {
+    private var user: String?
+    private var password: String?
+    private var query: String?
+
+    static func split(_ url: URL) -> (bareURL: String, privateParts: PrivateURLParts) {
+        var parts = PrivateURLParts()
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return ("", parts) }
+        parts.user = components.percentEncodedUser
+        parts.password = components.percentEncodedPassword
+        parts.query = components.percentEncodedQuery
+        components.percentEncodedPassword = nil
+        components.percentEncodedUser = nil
+        components.percentEncodedQuery = nil
+        components.percentEncodedFragment = nil
+        return (components.string ?? "", parts)
+    }
+
+    func restored(to bareURL: String) -> URL? {
+        guard var components = URLComponents(string: bareURL) else { return nil }
+        components.percentEncodedUser = user
+        components.percentEncodedPassword = password
+        components.percentEncodedQuery = query
+        return components.url
+    }
+}

@@ -1,0 +1,12 @@
+[package]
+name = "viky-local"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Offline Parakeet recognition and Kokoro synthesis through a preinstalled sherpa-onnx runtime"
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "viky-stt"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Speech recognition policy for Viky Engine: agreement, vocabulary, segmentation, retries and provider requests"
+publish = false
+
+[features]
+core = ["dep:viky-core"]
+
+[dependencies]
+viky-core = { workspace = true, optional = true }
+
+[[test]]
+name = "core_session"
+required-features = ["core"]
+
+[lints]
+workspace = true

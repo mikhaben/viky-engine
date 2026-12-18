@@ -1,0 +1,200 @@
+import Foundation
+import Testing
+import VikyEngineAppleSTT
+import VikyEngineCore
+import VikyRust
+
+struct RecognitionLocalTests {
+    private static let parakeet = NativeRecognition.Model.parakeet(
+        modelsDirectory: URL(filePath: "/nonexistent/parakeet"))
+    private static let whisper = NativeRecognition.Model.whisperKit(
+        modelFolder: URL(filePath: "/nonexistent/whisper"), tokenizerFolder: nil)
+    private static let cohere = NativeRecognition.Model.cohere(modelDirectory: URL(filePath: "/nonexistent/cohere"))
+
+    private static let sentences = [
+        "One", "two.", "Three", "four.", "Five", "six.", "Seven", "eight.", "Nine", "ten.", "Last", "words.",
+    ]
+
+    private static func passage(confidenceOfSeven: Float) -> NativeDecodeResult {
+        NativeDecodeResult(
+            text: sentences.joined(separator: " "), confidence: 0.9,
+            words: sentences.enumerated().map { index, text in
+                NativeWord(
+                    text: text, startSeconds: Double(index) * 0.25,
+                    confidence: text == "Seven" ? confidenceOfSeven : 0.9)
+            })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func confidentAgreementLocksAndOnlyTheTailIsDecodedAgain() async throws {
+        let passage = Self.passage(confidenceOfSeven: 0.9)
+        let script = DecodeScript([
+            passage, passage, passage, NativeDecodeResult(text: "Nine ten. Last words.", confidence: 0.8),
+        ])
+        let engine = RustLocalSTTEngine(model: Self.parakeet, streaming: true, decode: script.decode)
+
+        let heard = try await results(
+            of: engine.transcribe(.stream(chunked(tone(48_000), by: 16_000), sampleRate: 16_000)))
+
+        #expect(heard.map(\.state) == [.preview, .preview, .locked, .final])
+        #expect(heard.dropFirst(2).first?.text == "One two. Three four. Five six. Seven eight.")
+        #expect(heard.last?.text == Self.sentences.joined(separator: " "))
+        #expect(heard.last?.confidence == 0.8)
+        #expect(script.calls.map(\.sampleCount) == [32_000, 48_000, 64_000, 32_000])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func oneUncertainWordAtTheBoundaryKeepsTheWholePassageTentative() async throws {
+        let passage = Self.passage(confidenceOfSeven: 0.3)
+        let script = DecodeScript([passage, passage, passage, passage])
+        let engine = RustLocalSTTEngine(model: Self.parakeet, streaming: true, decode: script.decode)
+
+        let heard = try await results(
+            of: engine.transcribe(.stream(chunked(tone(48_000), by: 16_000), sampleRate: 16_000)))
+
+        #expect(heard.map(\.state) == [.preview, .preview, .preview, .final])
+        #expect(script.calls.last?.sampleCount == 64_000)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func theStreamedFinalTimesEveryWordFromTheStartOfTheTake() async throws {
+        func timed(_ words: ArraySlice<String>) -> NativeDecodeResult {
+            NativeDecodeResult(
+                text: words.joined(separator: " "), confidence: 0.9,
+                words: words.enumerated().map { index, text in
+                    let start = Double(index) * 0.25
+                    return NativeWord(text: text, startSeconds: start, endSeconds: start + 0.125, confidence: 0.9)
+                })
+        }
+        let passage = timed(Self.sentences[...])
+        let script = DecodeScript([passage, passage, passage, timed(Self.sentences[8...])])
+        let engine = RustLocalSTTEngine(model: Self.parakeet, streaming: true, decode: script.decode)
+
+        let heard = try await results(
+            of: engine.transcribe(.stream(chunked(tone(48_000), by: 16_000), sampleRate: 16_000)))
+
+        #expect(heard.map(\.state) == [.preview, .preview, .locked, .final])
+        let expected = Self.sentences.enumerated().map { index, text in
+            WordTiming(word: text, start: Double(index) * 0.25, end: Double(index) * 0.25 + 0.125)
+        }
+        #expect(heard.last?.words == expected)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [0.7, nil] as [Double?])
+    func aBatchResultTimesACorrectedTermOnlyFromCompleteTimings(lastEnd: Double?) async throws {
+        let decoded = NativeDecodeResult(
+            text: "open code x",
+            words: [
+                NativeWord(text: "open", startSeconds: 0, endSeconds: 0.2),
+                NativeWord(text: "code", startSeconds: 0.25, endSeconds: 0.5),
+                NativeWord(text: "x", startSeconds: 0.5, endSeconds: lastEnd),
+            ])
+        let engine = RustLocalSTTEngine(
+            model: Self.parakeet, hints: STTHintStore(STTHints(terms: ["Codex"])),
+            decode: DecodeScript([decoded]).decode)
+
+        let heard = try await results(of: engine.transcribe(.samples(tone(16_000), sampleRate: 16_000)))
+
+        #expect(heard.map(\.text) == ["open Codex"])
+        let expected = lastEnd.map {
+            [WordTiming(word: "open", start: 0, end: 0.2), WordTiming(word: "Codex", start: 0.25, end: $0)]
+        }
+        #expect(heard.first?.words == expected)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func hintsAreFrozenWhenTheTakeStarts() async throws {
+        let hints = STTHintStore(STTHints(language: "de", terms: ["Voxtral"]))
+        let script = DecodeScript([NativeDecodeResult(text: "voxtrall")])
+        let engine = RustLocalSTTEngine(model: Self.parakeet, hints: hints, decode: script.decode)
+
+        let stream = engine.transcribe(.samples(tone(16_000), sampleRate: 16_000))
+        hints.set(STTHints(language: "fr"))
+        let heard = try await results(of: stream)
+
+        #expect(script.calls.map(\.language) == ["de"])
+        #expect(heard.map(\.text) == ["Voxtral"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aPromptedDecodeThatLostSpeechIsRepeatedWithoutThePrompt() async throws {
+        let lost = NativeDecodeResult(
+            text: "", textlessSpans: [NativeTimeSpan(startSeconds: 0, endSeconds: 1)])
+        let script = DecodeScript([lost, NativeDecodeResult(text: "hello there", language: "en")])
+        let engine = RustLocalSTTEngine(
+            model: Self.whisper, hints: STTHintStore(STTHints(terms: ["Voxtral"])), decode: script.decode)
+
+        let heard = try await results(of: engine.transcribe(.samples(tone(16_000), sampleRate: 16_000)))
+
+        #expect(heard.map(\.text) == ["hello there"])
+        #expect(script.calls.map { $0.prompt == nil } == [false, true])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cohereDecodesEnglishWhenTheHintIsOutsideItsLanguages() async throws {
+        let script = DecodeScript([NativeDecodeResult(text: "hello")])
+        let engine = RustLocalSTTEngine(
+            model: Self.cohere, hints: STTHintStore(STTHints(language: "uk")), decode: script.decode)
+
+        _ = try await results(of: engine.transcribe(.samples(tone(16_000), sampleRate: 16_000)))
+
+        #expect(script.calls.map(\.language) == ["en"])
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func onlyAQualifiedDetectorTurnsABlankIntoAFailure(qualified: Bool) async {
+        let detector = RecognitionSpeechDetector(id: "scripted", qualified: qualified) { _, _ in true }
+        let script = DecodeScript([NativeDecodeResult(text: " ")])
+        let engine = RustLocalSTTEngine(model: Self.parakeet, speechDetector: detector, decode: script.decode)
+
+        let error = await recognitionError(of: engine.transcribe(.samples(tone(16_000), sampleRate: 16_000)))
+
+        #expect((error as? EngineFailure)?.code == (qualified ? "stt-suspicious-blank" : nil))
+        #expect((error == nil) == (qualified == false))
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aModelThatCancelsItselfFailsTheTake() async {
+        let engine = RustLocalSTTEngine(model: Self.parakeet) { _, _, _, _ in throw CancellationError() }
+
+        let error = await recognitionError(of: engine.transcribe(.samples(tone(16_000), sampleRate: 16_000)))
+
+        #expect((error as? EngineFailure)?.code == "stt-cancelled")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingTheTakeCancelsTheRunningDecode() async {
+        let (started, startedSignal) = AsyncStream<Void>.makeStream()
+        let (cancelled, cancelledSignal) = AsyncStream<Void>.makeStream()
+        let engine = RustLocalSTTEngine(model: Self.parakeet) { _, _, _, _ in
+            startedSignal.finish()
+            do {
+                try await Task.sleep(for: .seconds(3_600))
+            } catch {
+                cancelledSignal.finish()
+                throw error
+            }
+            return NativeDecodeResult(text: "late")
+        }
+        let take = Task { await recognitionError(of: engine.transcribe(.samples(tone(16_000), sampleRate: 16_000))) }
+
+        for await _ in started {}
+        take.cancel()
+
+        for await _ in cancelled {}
+        _ = await take.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aBatchModelRefusesLiveAudio() async {
+        let script = DecodeScript([])
+        let engine = RustLocalSTTEngine(model: Self.whisper, streaming: true, decode: script.decode)
+
+        let error = await recognitionError(
+            of: engine.transcribe(.stream(chunked(tone(16_000), by: 4_000), sampleRate: 16_000)))
+
+        #expect(engine.capabilities.streaming == false)
+        #expect((error as? EngineFailure)?.code == "stt-batch-only")
+        #expect(script.calls.isEmpty)
+    }
+}

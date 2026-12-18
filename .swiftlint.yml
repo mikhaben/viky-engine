@@ -1,0 +1,26 @@
+only_rules:
+  - custom_rules
+  - file_length
+
+excluded:
+  - Tests/PackageFixtures/IndependentProducts/.build
+  - Tests/PackageFixtures/RustConsumers/.build
+
+file_length:
+  warning: 1000
+  error: 1000
+
+custom_rules:
+  no_comments:
+    name: No comments
+    regex: '(//|/\*)'
+    match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field]
+    message: Use a name, assertion, test or commit message instead of a source comment.
+    severity: error
+  test_wall_clock_assertion:
+    name: Wall-clock assertion in tests
+    regex: '#(?:expect|require)\([^\n]*?\b(?:(?:Continuous|Suspending)Clock(?:\(\))?\.now\s*-|(?:Continuous|Suspending)Clock\(\)\.measure\b|Date\(\)\.timeIntervalSince\(|CFAbsoluteTimeGetCurrent\(\)\s*-)|\b(?:let|var)\s+(\w+)\s*(?::[^=\n]*)?=\s*(?:(?:Continuous|Suspending)Clock(?:\(\))?\.now\s*-|(?:Continuous|Suspending)Clock\(\)\.measure\b|Date\(\)\.timeIntervalSince\(|CFAbsoluteTimeGetCurrent\(\)\s*-)(?=[^\n]*\n(?:[^\n]*\n){0,5}?[^\n]*#(?:expect|require)\([^\n]*\b\1\b)'
+    included: '(^|/)(Tests|Bindings/Swift/Tests)/'
+    excluded_match_kinds: [comment, comment.mark, comment.url, doccomment, doccomment.field, string]
+    message: Tests must not assert on elapsed wall-clock time. Drive time with an injected clock, a latch or a controlled expiry. Timing printed by a probe is fine.
+    severity: error

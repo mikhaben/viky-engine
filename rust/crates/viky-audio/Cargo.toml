@@ -1,0 +1,11 @@
+[package]
+name = "viky-audio"
+version = "0.1.0"
+edition = "2024"
+description = "Input ownership, pause trimming, sample budgets and speech activation for Viky Engine"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

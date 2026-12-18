@@ -1,0 +1,205 @@
+name: Rust engine
+
+on:
+  workflow_dispatch:
+    inputs:
+      local_fixtures:
+        description: Run the local recognition and synthesis fixture job on self-hosted runners
+        type: boolean
+        default: false
+      fixture_directory:
+        description: Absolute path of the approved fixture directory preseeded on every fixture runner
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            runner: macos-15
+          - name: Windows x86_64
+            runner: windows-2025
+          - name: Linux x86_64
+            runner: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal -c rustfmt -c clippy
+          rustup default stable
+          rustc -vV
+
+      - name: Check workspace lints and file length
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: python3 scripts/check-rust-source.py
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets --locked --features viky-cli/local -- -D warnings
+
+      - name: Test standalone providers with default features
+        run: cargo test --locked -p viky-stt -p viky-tts -p viky-meeting
+
+      - name: Test
+        run: cargo test --workspace --locked --features viky-cli/local
+
+      - name: Keep Core free of host, vendor, inference and UI crates
+        run: |
+          tree="$(cargo tree -p viky-core --locked --edges normal,build --prefix none)"
+          printf '%s\n' "$tree"
+          forbidden='^(viky-(ffi|cli|local|audio|stt|tts|models|meeting)|sherpa[a-z0-9_-]*|onnx[a-z0-9_-]*|ort|ort-sys|cpal|coreaudio[a-z0-9_-]*|tauri[a-z0-9_-]*|winit|egui|iced|slint|uniffi[a-z0-9_-]*|swift-bridge[a-z0-9_-]*|candle[a-z0-9_-]*|whisper[a-z0-9_-]*) '
+          if printf '%s\n' "$tree" | grep -E "$forbidden"; then
+            echo "viky-core must not depend on the crates listed above" >&2
+            exit 1
+          fi
+
+      - name: Run the synthetic scenarios
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/rust-engine"
+          cargo run --locked -p viky-cli -- turn | tee "$RUNNER_TEMP/rust-engine/turn.log"
+          cargo run --locked -p viky-cli -- audio | tee "$RUNNER_TEMP/rust-engine/audio.log"
+          cargo run --locked -p viky-cli -- cloud | tee "$RUNNER_TEMP/rust-engine/cloud.log"
+          cargo run --locked -p viky-cli -- meeting | tee "$RUNNER_TEMP/rust-engine/meeting.log"
+
+      - name: Keep the turn log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: turn-${{ matrix.runner }}
+          path: ${{ runner.temp }}/rust-engine/turn.log
+          if-no-files-found: warn
+
+      - name: Keep the audio log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: audio-${{ matrix.runner }}
+          path: ${{ runner.temp }}/rust-engine/audio.log
+          if-no-files-found: warn
+
+      - name: Keep the cloud log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: cloud-${{ matrix.runner }}
+          path: ${{ runner.temp }}/rust-engine/cloud.log
+          if-no-files-found: warn
+
+      - name: Keep the meeting log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: meeting-${{ matrix.runner }}
+          path: ${{ runner.temp }}/rust-engine/meeting.log
+          if-no-files-found: warn
+
+  swift-bridge:
+    name: Swift bridge (macOS arm64)
+    runs-on: macos-26
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin
+          rustup default stable
+          rustc -vV
+
+      - name: Build the XCFramework
+        run: bash scripts/build-rust-bridge.sh
+
+      - name: Test the bridge package
+        run: swift test --package-path Bindings/Swift --explicit-target-dependency-import-check error
+
+      - name: Run the synthetic bridge scenarios
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/swift-bridge"
+          for scenario in turn socket overlap activation pressure transcript speech meeting models; do
+            swift run --package-path Bindings/Swift --explicit-target-dependency-import-check error VikyProbe "$scenario" 2>&1 |
+              tee "$RUNNER_TEMP/swift-bridge/$scenario.log"
+          done
+
+      - name: Keep the bridge scenario logs
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: swift-bridge-scenarios
+          path: ${{ runner.temp }}/swift-bridge/*.log
+          if-no-files-found: warn
+
+  local-fixtures:
+    name: Local fixtures (${{ matrix.name }})
+    if: ${{ inputs.local_fixtures }}
+    runs-on: [self-hosted, "${{ matrix.os }}", "${{ matrix.arch }}", viky-fixtures]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macOS
+            arch: ARM64
+          - name: Windows x86_64
+            os: Windows
+            arch: X64
+          - name: Linux x86_64
+            os: Linux
+            arch: X64
+    defaults:
+      run:
+        shell: bash
+        working-directory: rust
+    env:
+      FIXTURE_DIRECTORY: ${{ inputs.fixture_directory }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Require the preseeded fixtures
+        run: |
+          if [ -z "$FIXTURE_DIRECTORY" ] || [ ! -d "$FIXTURE_DIRECTORY" ]; then
+            echo "Local model parity stays pending: supply the path to the preseeded fixture directory on this runner" >&2
+            exit 1
+          fi
+
+      - name: Require the provisioned Rust toolchain
+        run: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            echo "Local model parity stays pending: this runner has no provisioned Rust toolchain on PATH" >&2
+            exit 1
+          fi
+          rustc -vV
+
+      - name: Recognize and synthesize the fixtures
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/local-fixtures"
+          cargo run --quiet --locked --offline -p viky-cli --features local -- local "$FIXTURE_DIRECTORY" |
+            tee "$RUNNER_TEMP/local-fixtures/local.log"
+
+      - name: Keep the fixture log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-${{ matrix.os }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/local-fixtures/local.log
+          if-no-files-found: warn

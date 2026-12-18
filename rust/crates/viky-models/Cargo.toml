@@ -1,0 +1,11 @@
+[package]
+name = "viky-models"
+version = "0.1.0"
+edition = "2024"
+description = "Model install, use and removal ownership for Viky Engine"
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

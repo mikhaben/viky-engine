@@ -1,0 +1,20 @@
+[package]
+name = "viky-meeting"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Meeting policy for Viky Engine: lane timing, recognition windows, speaker labels, transcript merge, drain and replay"
+publish = false
+
+[features]
+core = ["dep:viky-core"]
+
+[dependencies]
+viky-core = { workspace = true, optional = true }
+
+[[test]]
+name = "core_session"
+required-features = ["core"]
+
+[lints]
+workspace = true

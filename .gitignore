@@ -1,0 +1,19 @@
+refs
+.build/
+.swiftpm/
+.xcbuild/
+.DS_Store
+Tests/PackageFixtures/**/Package.resolved
+.pi/
+.pi-subagents/
+__pycache__/
+/rust/target/
+/rust/fixtures/local/
+/Bindings/Swift/Artifacts/
+/Bindings/Swift/.bridge-stage.*/
+/Bindings/Swift/.bridge-build.lock
+
+# Maintainer documents kept outside the public repository
+/docs/plans
+/docs/specs
+/docs/research
