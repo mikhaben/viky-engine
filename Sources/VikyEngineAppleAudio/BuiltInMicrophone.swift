@@ -28,29 +28,29 @@ final class LidMonitor: Sendable {
     private struct Observers {
         var lastID: UInt = 0
         var handlers: [UInt: @Sendable () -> Void] = [:]
-        var wasClosed: Bool?
+        var wasClosed = false
+        var isListening = false
     }
 
     static let mac = LidMonitor(isClosed: { PowerRootDomain.lidIsClosed }, listen: PowerRootDomain.listen)
 
     let isClosed: @Sendable () -> Bool
-    private let listen: @Sendable () -> Void
+    private let listen: @Sendable () -> Bool
     private let observers = Mutex(Observers())
 
-    init(isClosed: @escaping @Sendable () -> Bool, listen: @escaping @Sendable () -> Void) {
+    init(isClosed: @escaping @Sendable () -> Bool, listen: @escaping @Sendable () -> Bool) {
         self.isClosed = isClosed
         self.listen = listen
     }
 
     func observe(_ onChange: @escaping @Sendable () -> Void) -> @Sendable () -> Void {
-        let (id, isFirst) = observers.withLock { observers in
-            let isFirst = observers.wasClosed == nil
+        let id = observers.withLock { observers in
+            if !observers.isListening { observers.isListening = listen() }
             if observers.handlers.isEmpty { observers.wasClosed = isClosed() }
             observers.lastID += 1
             observers.handlers[observers.lastID] = onChange
-            return (observers.lastID, isFirst)
+            return observers.lastID
         }
-        if isFirst { listen() }
         return { [weak self] in self?.observers.withLock { $0.handlers[id] = nil } }
     }
 
@@ -76,10 +76,11 @@ private enum PowerRootDomain {
         return state?.takeRetainedValue() as? Bool ?? false
     }
 
-    @Sendable static func listen() {
+    @Sendable static func listen() -> Bool {
         let domain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard domain != IO_OBJECT_NULL, let port = IONotificationPortCreate(kIOMainPortDefault) else {
-            return log.error("lid listener outcome=not-added reason=no-power-domain")
+            log.error("lid listener outcome=not-added reason=no-power-domain")
+            return false
         }
         defer { IOObjectRelease(domain) }
         IONotificationPortSetDispatchQueue(port, DispatchQueue(label: "com.mikeben.viky-engine.lid"))
@@ -89,6 +90,11 @@ private enum PowerRootDomain {
             { _, _, message, _ in
                 if message == PowerRootDomain.clamshellStateChange { LidMonitor.mac.lidMayHaveMoved() }
             }, nil, &interest)
-        if status != KERN_SUCCESS { log.error("lid listener outcome=not-added status=\(status, privacy: .public)") }
+        guard status == KERN_SUCCESS else {
+            log.error("lid listener outcome=not-added status=\(status, privacy: .public)")
+            IONotificationPortDestroy(port)
+            return false
+        }
+        return true
     }
 }

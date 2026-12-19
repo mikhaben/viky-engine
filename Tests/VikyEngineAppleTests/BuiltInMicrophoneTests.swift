@@ -90,16 +90,31 @@ struct BuiltInMicrophoneTests {
         second()
         #expect(lid.listens == 1)
     }
+
+    @Test("a lid listener macOS refused is asked for again by the next observer, and only until it works")
+    func refusedLidListener() {
+        lid.refuseListening(true)
+        lid.monitor.observe {}()
+        lid.refuseListening(false)
+        lid.monitor.observe {}()
+        lid.monitor.observe {}()
+        #expect(lid.listens == 2)
+    }
 }
 
 private final class ScriptedLid: Sendable {
-    private let state = Mutex((closed: false, listens: 0))
+    private let state = Mutex((closed: false, listens: 0, refusesListening: false))
     private let watcher = Mutex<LidMonitor?>(nil)
 
     init() {
         let monitor = LidMonitor(
             isClosed: { [weak self] in self?.isClosed ?? false },
-            listen: { [weak self] in self?.state.withLock { $0.listens += 1 } })
+            listen: { [weak self] in
+                self?.state.withLock { state in
+                    state.listens += 1
+                    return !state.refusesListening
+                } ?? false
+            })
         watcher.withLock { $0 = monitor }
     }
 
@@ -107,6 +122,7 @@ private final class ScriptedLid: Sendable {
     var listens: Int { state.withLock { $0.listens } }
     var monitor: LidMonitor { watcher.withLock { $0! } }
 
+    func refuseListening(_ refuses: Bool) { state.withLock { $0.refusesListening = refuses } }
     func close() { move(closed: true) }
     func open() { move(closed: false) }
     func notify() { monitor.lidMayHaveMoved() }
