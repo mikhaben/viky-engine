@@ -86,7 +86,8 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
     /// its lifecycle decisions can be observed on a machine without a microphone.
     private let opensGraph: Bool
     private let findDirectInput: DirectInputTarget.Finder?
-    private let deviceList: DeviceListSource
+    let deviceList: DeviceListSource
+    private let devices: InputDeviceReader
 
     /// Builds nothing. The `AVAudioEngine` and its input unit come into existence in ``start()``, so
     /// constructing an `AppleAudioInput` cannot touch hardware or prompt for anything.
@@ -96,21 +97,19 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
 
     init(
         permission: @escaping @Sendable () async throws -> Void,
-        findDirectInput: @escaping DirectInputTarget.Finder = DirectInputTarget.find,
-        deviceList: DeviceListSource = .coreAudio, opensGraph: Bool = true
+        findDirectInput: DirectInputTarget.Finder? = DirectInputTarget.find,
+        deviceList: DeviceListSource = .coreAudio, devices: InputDeviceReader = .coreAudio, opensGraph: Bool = true
     ) {
         self.ensurePermission = permission
         self.opensGraph = opensGraph
         self.findDirectInput = findDirectInput
-        self.deviceList = deviceList
+        (self.deviceList, self.devices) = (deviceList, devices)
     }
 
     /// Test seam: an input whose `start` records its decisions without opening a capture graph.
-    package init(permission: @escaping @Sendable () async throws -> Void, opensGraph: Bool) {
-        self.ensurePermission = permission
-        self.opensGraph = opensGraph
-        self.findDirectInput = opensGraph ? DirectInputTarget.find : nil
-        self.deviceList = .coreAudio
+    package convenience init(permission: @escaping @Sendable () async throws -> Void, opensGraph: Bool) {
+        self.init(
+            permission: permission, findDirectInput: opensGraph ? DirectInputTarget.find : nil, opensGraph: opensGraph)
     }
 
     deinit {
@@ -153,14 +152,17 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
     /// exactly the device switch a user is most likely to make mid-turn. One retry policy, both
     /// edges. The first attempt still runs inline, so a switch that succeeds has completed by the
     /// time this returns.
-    public func setPreferredDevice(_ selection: AudioDeviceSelection) async {
+    public func setPreferredDevice(_ selection: AudioDeviceSelection) async { await select(selection) }
+
+    func select(_ newSelection: AudioDeviceSelection?) async {
         await lifecycleLock.acquire()
         let epoch: UInt64? = state.withLock { state in
+            let selection = newSelection ?? state.selection
             let hasOpenGraph = state.engine != nil || state.directCapture != nil
             let rebuild = Self.rebuildIsRequired(
                 selection: selection,
                 current: state.selection,
-                built: state.builtSelection,
+                built: devices.isReplaced(state.boundDevice?.id, state.boundDevice?.uid) ? nil : state.builtSelection,
                 hasLiveGraph: (hasOpenGraph || !opensGraph) && state.sink != nil)
             if let timestamped = state.timestamped, rebuild || !hasOpenGraph {
                 if rebuild { timestamped.invalidate() }
@@ -678,9 +680,7 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
         _ state: inout State, sink: AsyncStream<AudioChunk>.Continuation
     ) throws(EngineFailure) {
         guard let findDirectInput else { return }
-        guard
-            let outFormat = monoFloat32(at: SampleClock.sampleRate)
-        else {
+        guard let outFormat = monoFloat32(at: SampleClock.sampleRate) else {
             throw Self.failure("audio-format", "could not build the 16 kHz mono Float32 output format")
         }
 
@@ -695,7 +695,7 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
 
     private static func holdMissingPinEvent(_ state: inout State) {
         guard case .device(let uid, let modelID) = state.selection,
-            state.timestamped?.replacesMissingPin ?? (resolve(state.selection) == nil)
+            state.timestamped?.replacesMissingPin ?? (AudioDeviceCatalog.resolve(state.selection, scope: nil) == nil)
         else { return }
         state.heldDeviceEvent = state.deviceEventRegistration?.holdDelivery(
             of: .deviceLost(AudioDevice(id: uid, name: uid, modelID: modelID)))
@@ -782,7 +782,7 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
         // Touching `inputNode` is what instantiates the AUHAL; its audio unit does not exist before.
         let input = engine.inputNode
 
-        let requestedID = try state.timestamped?.deviceToPin(for: state.selection) ?? resolve(state.selection)
+        let requestedID = try AudioDeviceCatalog.inputToPin(state.selection, route: state.timestamped)
         guard let unit = input.audioUnit else {
             throw failure(
                 "audio-unit-missing",
@@ -983,13 +983,6 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
             if state.boundDevice?.defaultInput != nil { state.timestamped?.recheck(graph) }
         }
         state.directCapture?.capture.beginDelivery()
-    }
-
-    /// viky-voice's pinning order, ported: the exact UID when that device is present, else the first
-    /// device of the same model — a microphone that came back under a new UID — else the system
-    /// default, which is `nil` here and means "leave the input unit's device alone".
-    private static func resolve(_ selection: AudioDeviceSelection) -> AudioDeviceID? {
-        AudioDeviceCatalog.resolve(selection, scope: nil)
     }
 
     /// Every capture failure is recoverable: it fails the turn through the machine's `captureFailed`

@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 import IOKit
 import Synchronization
@@ -21,6 +22,16 @@ public enum BuiltInMicrophone {
 
     static func isCutOff(_ uid: String) -> Bool {
         uid == Self.uid && isBehindClosedLid
+    }
+
+    static func replacement(
+        for defaultID: AudioDeviceID?, devices: InputDeviceReader = .coreAudio,
+        wiredInputs: () -> [AudioDeviceID] = AudioDeviceCatalog.wiredInputIDs
+    ) throws(EngineFailure) -> AudioDeviceID? {
+        guard let uid = defaultID.flatMap(devices.inputUID), devices.isCutOff(uid) else { return nil }
+        guard let other = wiredInputs().first(where: { devices.inputUID($0).map(devices.isCutOff) == false })
+        else { throw lidClosedFailure }
+        return other
     }
 }
 
@@ -66,8 +77,6 @@ final class LidMonitor: Sendable {
 }
 
 private enum PowerRootDomain {
-    static let clamshellStateChange: UInt32 = 0xE003_4100
-
     static var lidIsClosed: Bool {
         let domain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
         guard domain != IO_OBJECT_NULL else { return false }
@@ -87,9 +96,7 @@ private enum PowerRootDomain {
         var interest = io_object_t()
         let status = IOServiceAddInterestNotification(
             port, domain, kIOGeneralInterest,
-            { _, _, message, _ in
-                if message == PowerRootDomain.clamshellStateChange { LidMonitor.mac.lidMayHaveMoved() }
-            }, nil, &interest)
+            { _, _, _, _ in LidMonitor.mac.lidMayHaveMoved() }, nil, &interest)
         guard status == KERN_SUCCESS else {
             log.error("lid listener outcome=not-added status=\(status, privacy: .public)")
             IONotificationPortDestroy(port)

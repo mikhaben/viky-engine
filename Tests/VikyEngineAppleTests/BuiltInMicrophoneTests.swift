@@ -7,10 +7,12 @@ import VikyEngineCore
 
 private let builtIn = AudioDevice(id: BuiltInMicrophone.uid, name: "MacBook Pro Microphone")
 private let desk = AudioDevice(id: "desk", name: "Desk microphone")
+private let builtInID: AudioDeviceID = 1
+private let deskID: AudioDeviceID = 2
 private let builtInPin = AudioDeviceSelection.device(uid: builtIn.id, modelID: nil)
 private let deskPin = AudioDeviceSelection.device(uid: desk.id, modelID: nil)
 
-@Suite("Built-in microphone behind a closed lid")
+@Suite("Built-in microphone behind a closed lid", .timeLimit(.minutes(1)))
 struct BuiltInMicrophoneTests {
     private let lid = ScriptedLid()
 
@@ -36,6 +38,92 @@ struct BuiltInMicrophoneTests {
 
         lid.open()
         #expect(try resolve(.systemDefault, devices: [builtIn], defaultUID: builtIn.id) == builtIn.id)
+    }
+
+    @Test("a cut-off default is replaced by the first other wired microphone, and refused without one")
+    func replacement() throws {
+        let devices = devices(hasDesk: true)
+        func replacement(for id: AudioDeviceID?, wired: [AudioDeviceID]) throws(EngineFailure) -> AudioDeviceID? {
+            try BuiltInMicrophone.replacement(for: id, devices: devices, wiredInputs: { wired })
+        }
+        #expect(try replacement(for: builtInID, wired: [builtInID, deskID]) == nil)
+
+        lid.close()
+        #expect(try replacement(for: builtInID, wired: [builtInID, deskID]) == deskID)
+        #expect(try replacement(for: deskID, wired: [builtInID, deskID]) == nil)
+        #expect(try replacement(for: nil, wired: [deskID]) == nil)
+        #expect(throws: BuiltInMicrophone.lidClosedFailure) { try replacement(for: builtInID, wired: [builtInID]) }
+    }
+
+    @Test(
+        "phones, headsets, aggregates and virtual devices never replace the built-in microphone",
+        arguments: [
+            kAudioDeviceTransportTypeContinuityCaptureWireless, kAudioDeviceTransportTypeContinuityCaptureWired,
+            kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE,
+            kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeVirtual, kAudioDeviceTransportTypeAirPlay,
+            kAudioDeviceTransportTypeUnknown,
+        ])
+    func unsuitableTransport(transport: UInt32) {
+        #expect(!AudioDeviceCatalog.isWiredTransport(transport))
+        #expect(AudioDeviceCatalog.isWiredTransport(kAudioDeviceTransportTypeUSB))
+    }
+
+    @Test("a meeting moves off the microphone a closing lid cut off, and stays on the other one when it opens")
+    func meetingFollowsTheLid() async throws {
+        let opened = AsyncStream<String>.makeStream()
+        var microphones = opened.stream.makeAsyncIterator()
+        let input = meetingInput(hasDesk: true) { opened.continuation.yield($0) }
+        let packets = try await input.startMeetingCapture(device: .systemDefault)
+        #expect(await microphones.next() == builtIn.id)
+        lid.close()
+        #expect(await microphones.next() == desk.id)
+
+        lid.open()
+        await input.select(nil)
+        #expect(await input.boundDeviceUID() == desk.id)
+        await input.stopMeetingCapture()
+        withExtendedLifetime(packets) {}
+    }
+
+    @Test("a meeting with no other microphone keeps its lane open while the lid is closed")
+    func meetingWithoutAnotherMicrophone() async throws {
+        let opens = Mutex(0)
+        let input = meetingInput(hasDesk: false) { _ in opens.withLock { $0 += 1 } }
+        let packets = try await input.startMeetingCapture(device: .systemDefault)
+        lid.close()
+        await input.select(nil)
+        #expect(opens.withLock { $0 } == 1)
+        #expect(await input.boundDeviceUID() == builtIn.id)
+        await input.stopMeetingCapture()
+        withExtendedLifetime(packets) {}
+    }
+
+    private func devices(hasDesk: Bool) -> InputDeviceReader {
+        InputDeviceReader(
+            inputUID: { [builtInID: builtIn.id, deskID: desk.id][$0] },
+            deviceID: { [builtIn.id: builtInID, desk.id: deskID][$0] },
+            defaultInputID: { hasDesk && lid.isClosed ? deskID : builtInID },
+            kind: { _ in .device }, isBluetooth: { _ in false },
+            isCutOff: { $0 == builtIn.id && lid.isClosed })
+    }
+
+    private func meetingInput(
+        hasDesk: Bool, onOpen: @escaping @Sendable (String) -> Void
+    ) -> AppleAudioInput {
+        let devices = devices(hasDesk: hasDesk)
+        let list = DeviceListSource(devices: { [] }, addListener: { _ in noErr }, removeListener: { _ in noErr })
+        return AppleAudioInput(
+            permission: {},
+            findDirectInput: { (_, _, _) throws(EngineFailure) in
+                guard let id = devices.defaultInputID(), let uid = devices.inputUID(id) else { return nil }
+                return DirectInputTarget(
+                    deviceID: id, deviceUID: uid, isStillBound: { true },
+                    open: { (_, _) throws(EngineFailure) in
+                        onOpen(uid)
+                        return DirectCapture(beginDelivery: {}, failure: { nil }, stop: {})
+                    })
+            },
+            deviceList: list.following(lid.monitor), devices: devices)
     }
 
     @Test("moving the lid reports the microphone lost, then the devices changed, and nothing after the end")

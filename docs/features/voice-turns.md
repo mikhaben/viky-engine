@@ -52,7 +52,9 @@ Apps assemble an engine session to transcribe a turn or play a speech request.
   it. Stopping during a retry after a failed timestamped replacement reports the handoff failure.
   [BuiltInMicrophone](../../Sources/VikyEngineAppleAudio/BuiltInMicrophone.swift) treats a MacBook's own microphone
   as unplugged while the lid is closed, because macOS cuts it off in hardware but keeps listing it. A capture that
-  would use it fails with `input-lid-closed`. Closing the lid emits `deviceLost`, opening it `devicesChanged`.
+  would use it takes the first other wired microphone instead, and fails with `input-lid-closed` when there is none.
+  Phones, Bluetooth headsets, aggregates and virtual devices are never picked this way: they can be asleep, silent
+  or change how the headset plays. Closing the lid emits `deviceLost`, opening it `devicesChanged`.
   Starting on the system default because the pinned mic is missing emits `deviceLost`. Dropping or
   cancelling the packet stream closes its capture across graph changes. Call `stop()` to drain verified
   audio and close the capture.
@@ -164,6 +166,7 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
   means output is ready to accept PCM. An absent `firstFrameRendered` means the session has no
   observation. The native tap can report host time when available. It cannot measure when sound
   reaches the listener.
-- Closing the lid does not end an open capture, which goes on delivering silence. End it on `deviceLost` for the
-  bound device.
+- Closing the lid moves an open timestamped capture on the system default to the replacement microphone, and opening
+  it moves the capture back, as any change of the default does. Without a replacement the capture stays open and
+  delivers silence. End it on `deviceLost` for the bound device.
 - Device, lid and Bluetooth behavior need a hardware run through a consumer. The local proof uses synthetic audio.

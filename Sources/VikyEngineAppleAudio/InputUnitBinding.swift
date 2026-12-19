@@ -24,6 +24,13 @@ struct InputDeviceReader: Sendable {
         kind: { AudioDeviceCatalog.inputKind($0) },
         isBluetooth: { AudioDeviceCatalog.isBluetooth($0) },
         isCutOff: { BuiltInMicrophone.isCutOff($0) })
+
+    func isReplaced(_ id: AudioDeviceID?, _ uid: String?) -> Bool {
+        guard let id, let uid, let currentUID = defaultInputID().flatMap(inputUID) else { return false }
+        var sourceUID = uid
+        if case .aggregate(let soleInputUID) = kind(id) { sourceUID = soleInputUID }
+        return isCutOff(sourceUID) && currentUID != sourceUID
+    }
 }
 
 struct InputUnit {

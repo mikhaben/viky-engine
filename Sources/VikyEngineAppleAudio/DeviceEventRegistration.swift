@@ -44,7 +44,7 @@ struct DeviceListSource: Sendable {
         (try? AudioDeviceCatalog.devices()) ?? []
     }.following(.mac)
 
-    static let defaultInput = listening(to: kAudioHardwarePropertyDefaultInputDevice) { [] }
+    static let defaultInput = listening(to: kAudioHardwarePropertyDefaultInputDevice) { [] }.following(.mac)
 
     func following(_ lid: LidMonitor) -> DeviceListSource {
         let endings = LidObservations()

@@ -197,8 +197,35 @@ enum AudioDeviceCatalog {
         return Array(ids.prefix(Int(size) / MemoryLayout<AudioObjectID>.stride))
     }
 
-    /// The system default input device, or `nil` when the read fails or there is none.
     static func defaultInputDeviceID() -> AudioDeviceID? {
+        let defaultID = systemDefaultInputID()
+        return (try? BuiltInMicrophone.replacement(for: defaultID)) ?? defaultID
+    }
+
+    static func inputToPin(
+        _ selection: AudioDeviceSelection, route: TimestampedInputRoute? = nil
+    ) throws(EngineFailure) -> AudioDeviceID? {
+        if let authorized = try route?.deviceToPin(for: selection) { return authorized }
+        if let chosen = resolve(selection, scope: nil) { return chosen }
+        return try BuiltInMicrophone.replacement(for: systemDefaultInputID())
+    }
+
+    static func wiredInputIDs() -> [AudioDeviceID] {
+        ((try? deviceIDs(scope: .input)) ?? []).filter {
+            hasStreams($0, scope: .input) && isWiredTransport(transportType($0))
+        }
+    }
+
+    static func isWiredTransport(_ transport: UInt32?) -> Bool {
+        [
+            kAudioDeviceTransportTypeBuiltIn, kAudioDeviceTransportTypeUSB, kAudioDeviceTransportTypeThunderbolt,
+            kAudioDeviceTransportTypePCI, kAudioDeviceTransportTypeFireWire, kAudioDeviceTransportTypeDisplayPort,
+            kAudioDeviceTransportTypeHDMI,
+        ].contains(transport)
+    }
+
+    /// The system default input device, or `nil` when the read fails or there is none.
+    static func systemDefaultInputID() -> AudioDeviceID? {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultInputDevice,
             mScope: kAudioObjectPropertyScopeGlobal,

@@ -310,7 +310,7 @@ public final class AppleVoiceProcessingAudio: @unchecked Sendable {
                     code: "audio-input-device",
                     message: "the VPIO input node exposes no audio unit for the selected device")
             }
-            if let deviceID = Self.resolve(state.selection) {
+            if let deviceID = (try? AudioDeviceCatalog.inputToPin(state.selection)) ?? nil {
                 let status = pinAudioDevice(unit, deviceID: deviceID)
                 guard status == noErr else {
                     throw Self.failure(
@@ -511,10 +511,6 @@ public final class AppleVoiceProcessingAudio: @unchecked Sendable {
         tap?.remove(from: state.withLock { $0.engine })
         sink?.finish()
         if shouldTeardown { teardownIfIdle() }
-    }
-
-    private static func resolve(_ selection: AudioDeviceSelection) -> AudioDeviceID? {
-        AudioDeviceCatalog.resolve(selection, scope: .input)
     }
 
     private static func failure(

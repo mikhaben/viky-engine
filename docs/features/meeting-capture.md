@@ -87,8 +87,9 @@ Automated coverage includes [deferred capture](../../Tests/VikyEngineAppleTests/
   [retry policy](../../rust/crates/viky-stt/src/retry.rs) and remains subject to meeting
   cancellation and any configured finalization deadline.
 - Losing one capture lane makes the result partial and leaves the other lane recording. In a deferred meeting, a packet with a rejected time counts as losing that lane. Every meeting stops by itself when no lane is left. A microphone that is still opening counts as a lane. A deferred meeting also stops when an archive write fails.
-- With the lid closed, a meeting that would record the MacBook's own microphone loses that lane at once with
-  `input-lid-closed`. Closing the lid during a meeting leaves the lane open and silent until it opens again.
+- With the lid closed, a meeting that would record the MacBook's own microphone records another wired one, or loses
+  that lane at once with `input-lid-closed`. Closing the lid during a meeting moves the lane to another wired
+  microphone, now or when one is plugged in, and it stays there. Without one the lane is silent until the lid opens.
 - Stop and Cancel withdraw an input that has not begun opening. They wait for one that is already
   opening, close it and only then report the result. An operating system permission prompt left
   unanswered therefore holds the result back. Allowing access after Stop does not open the microphone.

@@ -33,11 +33,14 @@ extension AppleAudioInput: MeetingMicrophoneInput {
             try Task.checkCancellation()
             throw error
         }
+        let deviceObservation = DefaultInputObservation(source: deviceList) { [weak self] in
+            Task { [weak self] in await self?.select(nil) }
+        }
         // The timestamp mailbox owns packet delivery. This monitor only turns an unexpected graph
         // termination into a terminal outward stream; it never buffers or reconstructs samples.
         Task {
             for await _ in input {}
-            mailbox.finish(error: mailbox.lastFailure)
+            withExtendedLifetime(deviceObservation) { mailbox.finish(error: mailbox.lastFailure) }
         }
         return AsyncThrowingStream<MeetingCapturePacket, Error>(unfolding: { [mailbox] in
             try await mailbox.next()
