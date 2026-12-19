@@ -132,6 +132,7 @@ public final class AppleVoiceProcessingAudio: @unchecked Sendable {
                 message: "microphone permission wait was cancelled",
                 underlying: "\(error)")
         }
+        _ = try AudioDeviceCatalog.resolvedInput(for: state.withLock { $0.selection })
         // Remove a previous tap and finish its outward stream before installing the successor.
         await stopCapture()
 

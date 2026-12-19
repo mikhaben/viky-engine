@@ -40,9 +40,9 @@ enum AudioDeviceCatalog {
     /// skipped, because one confused device is not a reason to hand back nothing.
     static func devices(scope: Scope = .input) throws(EngineFailure) -> [AudioDevice] {
         try deviceIDs(scope: scope).compactMap { id in
-            guard hasStreams(id, scope: scope), let uid = string(id, kAudioDevicePropertyDeviceUID) else {
-                return nil
-            }
+            guard hasStreams(id, scope: scope), let uid = string(id, kAudioDevicePropertyDeviceUID),
+                scope == .output || !BuiltInMicrophone.isCutOff(uid)
+            else { return nil }
             return AudioDevice(
                 id: uid,
                 name: string(id, kAudioObjectPropertyName) ?? uid,
@@ -70,7 +70,7 @@ enum AudioDeviceCatalog {
     /// exact match through that direction before returning its HAL id.
     static func resolve(_ selection: AudioDeviceSelection, scope: Scope?) -> AudioDeviceID? {
         guard case .device(let uid, let modelID) = selection else { return nil }
-        if scope == nil, let exact = audioDeviceID(forUID: uid) { return exact }
+        if scope == nil, !BuiltInMicrophone.isCutOff(uid), let exact = audioDeviceID(forUID: uid) { return exact }
 
         let effectiveScope = scope ?? .input
         guard let devices = try? devices(scope: effectiveScope) else { return nil }
@@ -86,7 +86,16 @@ enum AudioDeviceCatalog {
     static func resolvedInput(for selection: AudioDeviceSelection) throws(EngineFailure) -> ResolvedInputDevice? {
         try resolvedInput(
             for: selection, devices: devices(),
-            defaultUID: defaultInputDeviceID().flatMap { inputDeviceUID($0) })
+            defaultUID: defaultInputDeviceID().flatMap { inputDeviceUID($0) }, isCutOff: BuiltInMicrophone.isCutOff)
+    }
+
+    static func resolvedInput(
+        for selection: AudioDeviceSelection, devices: [AudioDevice], defaultUID: String?,
+        isCutOff: (String) -> Bool
+    ) throws(EngineFailure) -> ResolvedInputDevice? {
+        let device = resolvedInput(for: selection, devices: devices, defaultUID: defaultUID)
+        if let device, isCutOff(device.uid) { throw BuiltInMicrophone.lidClosedFailure }
+        return device
     }
 
     static func resolvedInput(

@@ -50,6 +50,9 @@ Apps assemble an engine session to transcribe a turn or play a speech request.
   that carry the device UID, graph epoch, sample position and capture time. It uses the same direct or
   engine capture as dictation. A direct capture failure reaches the reader after the audio accepted before
   it. Stopping during a retry after a failed timestamped replacement reports the handoff failure.
+  [BuiltInMicrophone](../../Sources/VikyEngineAppleAudio/BuiltInMicrophone.swift) treats a MacBook's own microphone
+  as unplugged while the lid is closed, because macOS cuts it off in hardware but keeps listing it. A capture that
+  would use it fails with `input-lid-closed`. Closing the lid emits `deviceLost`, opening it `devicesChanged`.
   Starting on the system default because the pinned mic is missing emits `deviceLost`. Dropping or
   cancelling the packet stream closes its capture across graph changes. Call `stop()` to drain verified
   audio and close the capture.
@@ -117,7 +120,8 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
 [direct input selection](../../Tests/VikyEngineAppleTests/DirectInputTests.swift),
 [direct input lifecycle](../../Tests/VikyEngineAppleTests/DirectInputLifecycleTests.swift),
 [timestamped startup and rebuild](../../Tests/VikyEngineAppleTests/TimestampedInputTests.swift),
-[input unit binding](../../Tests/VikyEngineAppleTests/InputUnitBindingTests.swift) and
+[input unit binding](../../Tests/VikyEngineAppleTests/InputUnitBindingTests.swift),
+[the closed lid](../../Tests/VikyEngineAppleTests/BuiltInMicrophoneTests.swift) and
 [device listener lifetime](../../Tests/VikyEngineAppleTests/DeviceEventRegistrationTests.swift), plus
 [lease lifecycle](../../Bindings/Swift/Tests/VikyRustTests/AudioLeaseTests.swift),
 [device event ownership](../../Bindings/Swift/Tests/VikyRustTests/DeviceEventLeaseTests.swift) and
@@ -160,4 +164,6 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
   means output is ready to accept PCM. An absent `firstFrameRendered` means the session has no
   observation. The native tap can report host time when available. It cannot measure when sound
   reaches the listener.
-- Device and Bluetooth behavior need a hardware run through a consumer. The local proof uses synthetic audio.
+- Closing the lid does not end an open capture, which goes on delivering silence. End it on `deviceLost` for the
+  bound device.
+- Device, lid and Bluetooth behavior need a hardware run through a consumer. The local proof uses synthetic audio.

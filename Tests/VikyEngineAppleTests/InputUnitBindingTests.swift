@@ -73,6 +73,21 @@ struct InputUnitBindingTests {
         }
     }
 
+    @Test("a closed lid refuses the built-in microphone by name, and leaves a headset alone", arguments: [true, false])
+    func closedLid(onHeadset: Bool) throws {
+        hardware.update {
+            $0.lidIsClosed = true
+            $0.defaultID = onHeadset ? headset : builtIn
+            $0.boundID = defaultAggregate
+            $0.kind = .aggregate(soleInputUID: onHeadset ? headsetUID : builtInUID)
+        }
+        if onHeadset {
+            #expect(try open(route(uid: headsetUID)).graph.deviceUID == headsetUID)
+        } else {
+            #expect(throws: BuiltInMicrophone.lidClosedFailure) { try open(route()) }
+        }
+    }
+
     @Test("voice processing pins its microphone and leaves its output device alone")
     func voiceProcessingPin() throws {
         let selection = AudioDeviceSelection.device(uid: headsetUID, modelID: nil)
@@ -456,6 +471,7 @@ private final class SyntheticInputUnit: Sendable {
         var ignoresPin = false
         var pinStatus = noErr
         var readStatus = noErr
+        var lidIsClosed = false
         var deviceReads = 0
         var pins: [AudioDeviceID] = []
         var processingInputID = builtIn
@@ -519,6 +535,7 @@ private final class SyntheticInputUnit: Sendable {
             deviceID: { uid in Self.uids.first { $0.value == uid }?.key },
             defaultInputID: { self.state.withLock { $0.defaultID } },
             kind: { id in id == defaultAggregate ? self.state.withLock { $0.kind } : .device },
-            isBluetooth: { $0 == headset })
+            isBluetooth: { $0 == headset },
+            isCutOff: { uid in uid == builtInUID && self.state.withLock { $0.lidIsClosed } })
     }
 }

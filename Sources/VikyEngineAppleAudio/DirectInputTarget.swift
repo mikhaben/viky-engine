@@ -87,6 +87,7 @@ struct DirectInputTarget: Sendable {
             devices.kind(id) == .device,
             let uid = devices.inputUID(id)
         else { return nil }
+        guard !devices.isCutOff(uid) else { throw BuiltInMicrophone.lidClosedFailure }
         let bluetooth = AudioDeviceCatalog.isBluetoothTransport(transport)
         guard !bluetooth || prefersDirectBluetooth(uid) else { return nil }
         if let expected = route.requiredUID, expected != uid {

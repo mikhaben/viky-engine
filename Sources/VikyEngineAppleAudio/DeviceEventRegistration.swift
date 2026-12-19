@@ -42,9 +42,25 @@ struct DeviceListSource: Sendable {
 
     static let coreAudio = listening(to: kAudioHardwarePropertyDevices) {
         (try? AudioDeviceCatalog.devices()) ?? []
-    }
+    }.following(.mac)
 
     static let defaultInput = listening(to: kAudioHardwarePropertyDefaultInputDevice) { [] }
+
+    func following(_ lid: LidMonitor) -> DeviceListSource {
+        let endings = LidObservations()
+        return DeviceListSource(
+            devices: devices,
+            addListener: { token in
+                let status = addListener(token)
+                guard status == noErr else { return status }
+                endings.insert(lid.observe { DeviceEventRegistration.receiveCallback(for: token) }, for: token)
+                return status
+            },
+            removeListener: { token in
+                endings.end(token)
+                return removeListener(token)
+            })
+    }
 
     private static func listening(
         to selector: AudioObjectPropertySelector, devices: @escaping @Sendable () -> [AudioDevice]
@@ -64,6 +80,16 @@ struct DeviceListSource: Sendable {
                     UnsafeMutableRawPointer(bitPattern: token))
             })
     }
+}
+
+private final class LidObservations: Sendable {
+    private let endings = Mutex<[UInt: @Sendable () -> Void]>([:])
+
+    func insert(_ ending: @escaping @Sendable () -> Void, for token: UInt) {
+        endings.withLock { $0[token] = ending }
+    }
+
+    func end(_ token: UInt) { endings.withLock { $0.removeValue(forKey: token) }?() }
 }
 
 final class DefaultInputObservation: Sendable {

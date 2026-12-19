@@ -15,13 +15,15 @@ struct InputDeviceReader: Sendable {
     let defaultInputID: @Sendable () -> AudioDeviceID?
     let kind: @Sendable (AudioDeviceID) -> InputDeviceKind
     let isBluetooth: @Sendable (AudioDeviceID) -> Bool
+    var isCutOff: @Sendable (_ uid: String) -> Bool = { _ in false }
 
     static let coreAudio = InputDeviceReader(
         inputUID: { AudioDeviceCatalog.inputDeviceUID($0) },
         deviceID: { AudioDeviceCatalog.audioDeviceID(forUID: $0) },
         defaultInputID: { AudioDeviceCatalog.defaultInputDeviceID() },
         kind: { AudioDeviceCatalog.inputKind($0) },
-        isBluetooth: { AudioDeviceCatalog.isBluetooth($0) })
+        isBluetooth: { AudioDeviceCatalog.isBluetooth($0) },
+        isCutOff: { BuiltInMicrophone.isCutOff($0) })
 }
 
 struct InputUnit {
@@ -139,6 +141,7 @@ struct InputUnitBinding: Sendable {
         }
 
         let source = try captureSource(of: boundID, timestamped: timestamped, devices: devices)
+        if let uid = source.uid, devices.isCutOff(uid) { throw BuiltInMicrophone.lidClosedFailure }
         let unitBinding = BoundInputUnit(boundID)
         return InputUnitBinding(
             deviceID: source.id, deviceUID: source.uid, pinnedID: pinnedID, devices: devices,
