@@ -79,7 +79,9 @@ final class TimestampedInputRoute: Sendable {
         guard let id = devices.deviceID(uid) else {
             throw TimestampedInputFailure.deviceLost(uid)
         }
-        return id
+        guard let other = devices.replacement(for: id) else { return id }
+        state.withLock { $0.requiredUID = other.uid }
+        return other.id
     }
 
     var requiredUID: String? { state.withLock { $0.requiredUID } }

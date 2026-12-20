@@ -86,7 +86,8 @@ enum AudioDeviceCatalog {
     static func resolvedInput(for selection: AudioDeviceSelection) throws(EngineFailure) -> ResolvedInputDevice? {
         try resolvedInput(
             for: selection, devices: devices(),
-            defaultUID: defaultInputDeviceID().flatMap { inputDeviceUID($0) }, isCutOff: BuiltInMicrophone.isCutOff)
+            defaultUID: defaultInputDeviceID().flatMap { InputDeviceReader.coreAudio.usedUID($0) },
+            isCutOff: BuiltInMicrophone.isCutOff)
     }
 
     static func resolvedInput(
@@ -115,7 +116,7 @@ enum AudioDeviceCatalog {
     static func isInputStillBound(
         _ id: AudioDeviceID, uid: String?, selection: AudioDeviceSelection, devices: InputDeviceReader = .coreAudio
     ) -> Bool {
-        guard let uid, devices.inputUID(id) == uid else { return false }
+        guard let uid, devices.inputUID(id) == uid, devices.replacement(for: id) == nil else { return false }
         return selection != .systemDefault || devices.defaultInputID() == id
     }
 
@@ -203,10 +204,10 @@ enum AudioDeviceCatalog {
     }
 
     static func inputToPin(
-        _ selection: AudioDeviceSelection, route: TimestampedInputRoute? = nil
+        _ selection: AudioDeviceSelection, route: TimestampedInputRoute? = nil, scope: Scope? = nil
     ) throws(EngineFailure) -> AudioDeviceID? {
         if let authorized = try route?.deviceToPin(for: selection) { return authorized }
-        if let chosen = resolve(selection, scope: nil) { return chosen }
+        if let chosen = resolve(selection, scope: scope) { return chosen }
         return try BuiltInMicrophone.replacement(for: systemDefaultInputID())
     }
 

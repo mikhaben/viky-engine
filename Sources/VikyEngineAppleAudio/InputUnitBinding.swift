@@ -25,11 +25,21 @@ struct InputDeviceReader: Sendable {
         isBluetooth: { AudioDeviceCatalog.isBluetooth($0) },
         isCutOff: { BuiltInMicrophone.isCutOff($0) })
 
-    func isReplaced(_ id: AudioDeviceID?, _ uid: String?) -> Bool {
-        guard let id, let uid, let currentUID = defaultInputID().flatMap(inputUID) else { return false }
-        var sourceUID = uid
-        if case .aggregate(let soleInputUID) = kind(id) { sourceUID = soleInputUID }
-        return isCutOff(sourceUID) && currentUID != sourceUID
+    func microphoneUID(_ id: AudioDeviceID) -> String? {
+        if case .aggregate(let soleInputUID) = kind(id) { return soleInputUID }
+        return inputUID(id)
+    }
+
+    func usedUID(_ id: AudioDeviceID) -> String? {
+        let microphoneUID = microphoneUID(id)
+        return microphoneUID.map(isCutOff) == true ? microphoneUID : inputUID(id)
+    }
+
+    func replacement(for id: AudioDeviceID?) -> (id: AudioDeviceID, uid: String)? {
+        guard let uid = id.flatMap(microphoneUID), isCutOff(uid), let otherID = defaultInputID(),
+            microphoneUID(otherID).map(isCutOff) == false, let otherUID = inputUID(otherID)
+        else { return nil }
+        return (otherID, otherUID)
     }
 }
 
@@ -148,7 +158,7 @@ struct InputUnitBinding: Sendable {
         }
 
         let source = try captureSource(of: boundID, timestamped: timestamped, devices: devices)
-        if let uid = source.uid, devices.isCutOff(uid) { throw BuiltInMicrophone.lidClosedFailure }
+        if devices.microphoneUID(boundID).map(devices.isCutOff) == true { throw BuiltInMicrophone.lidClosedFailure }
         let unitBinding = BoundInputUnit(boundID)
         return InputUnitBinding(
             deviceID: source.id, deviceUID: source.uid, pinnedID: pinnedID, devices: devices,

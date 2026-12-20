@@ -166,7 +166,7 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
   means output is ready to accept PCM. An absent `firstFrameRendered` means the session has no
   observation. The native tap can report host time when available. It cannot measure when sound
   reaches the listener.
-- Closing the lid moves an open timestamped capture on the system default to the replacement microphone, and opening
-  it moves the capture back, as any change of the default does. Without a replacement the capture stays open and
-  delivers silence. End it on `deviceLost` for the bound device.
+- Closing the lid emits `deviceLost` and moves an open timestamped capture to the replacement microphone. Opening it
+  moves a capture on the system default back, as any change of the default does. Without a replacement the capture
+  stays open and delivers silence, so end it on `deviceLost` when `resolveInputDevice` throws.
 - Device, lid and Bluetooth behavior need a hardware run through a consumer. The local proof uses synthetic audio.

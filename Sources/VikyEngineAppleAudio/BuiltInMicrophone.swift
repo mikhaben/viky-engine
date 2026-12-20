@@ -28,7 +28,7 @@ public enum BuiltInMicrophone {
         for defaultID: AudioDeviceID?, devices: InputDeviceReader = .coreAudio,
         wiredInputs: () -> [AudioDeviceID] = AudioDeviceCatalog.wiredInputIDs
     ) throws(EngineFailure) -> AudioDeviceID? {
-        guard let uid = defaultID.flatMap(devices.inputUID), devices.isCutOff(uid) else { return nil }
+        guard let uid = defaultID.flatMap(devices.microphoneUID), devices.isCutOff(uid) else { return nil }
         guard let other = wiredInputs().first(where: { devices.inputUID($0).map(devices.isCutOff) == false })
         else { throw lidClosedFailure }
         return other

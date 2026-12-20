@@ -162,7 +162,7 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
             let rebuild = Self.rebuildIsRequired(
                 selection: selection,
                 current: state.selection,
-                built: devices.isReplaced(state.boundDevice?.id, state.boundDevice?.uid) ? nil : state.builtSelection,
+                built: devices.replacement(for: state.boundDevice?.id) == nil ? state.builtSelection : nil,
                 hasLiveGraph: (hasOpenGraph || !opensGraph) && state.sink != nil)
             if let timestamped = state.timestamped, rebuild || !hasOpenGraph {
                 if rebuild { timestamped.invalidate() }

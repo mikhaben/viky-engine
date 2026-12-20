@@ -9,6 +9,7 @@ private let builtIn = AudioDevice(id: BuiltInMicrophone.uid, name: "MacBook Pro 
 private let desk = AudioDevice(id: "desk", name: "Desk microphone")
 private let builtInID: AudioDeviceID = 1
 private let deskID: AudioDeviceID = 2
+private let aggregateID: AudioDeviceID = 3
 private let builtInPin = AudioDeviceSelection.device(uid: builtIn.id, modelID: nil)
 private let deskPin = AudioDeviceSelection.device(uid: desk.id, modelID: nil)
 
@@ -55,6 +56,51 @@ struct BuiltInMicrophoneTests {
         #expect(throws: BuiltInMicrophone.lidClosedFailure) { try replacement(for: builtInID, wired: [builtInID]) }
     }
 
+    @Test("an aggregate around the cut-off microphone counts as it")
+    func aggregateAroundTheBuiltIn() throws {
+        lid.close()
+        let devices = devices(hasDesk: true, aggregatesBuiltIn: true)
+        #expect(devices.usedUID(aggregateID) == builtIn.id)
+        #expect(devices.replacement(for: aggregateID)?.uid == desk.id)
+        let replacement = try BuiltInMicrophone.replacement(
+            for: aggregateID, devices: devices, wiredInputs: { [builtInID, deskID] })
+        #expect(replacement == deskID)
+        let alone = self.devices(hasDesk: false, aggregatesBuiltIn: true)
+        #expect(alone.replacement(for: aggregateID) == nil)
+        lid.open()
+        #expect(devices.usedUID(aggregateID) == "aggregate")
+    }
+
+    @Test(
+        "a running take leaves the cut-off microphone, chosen or default, and reopens on the other one",
+        arguments: [AudioDeviceSelection.systemDefault, builtInPin])
+    func runningTake(selection: AudioDeviceSelection) throws {
+        let devices = devices(hasDesk: true)
+        func isBound(_ id: AudioDeviceID, _ uid: String) -> Bool {
+            AudioDeviceCatalog.isInputStillBound(id, uid: uid, selection: selection, devices: devices)
+        }
+        #expect(isBound(builtInID, builtIn.id))
+        lid.close()
+        #expect(!isBound(builtInID, builtIn.id))
+        #expect(isBound(deskID, desk.id))
+
+        let route = TimestampedInputRoute(
+            device: ResolvedInputDevice(uid: builtIn.id, selection: selection, match: .exact), capacitySamples: 1,
+            onUnboundGraph: { _ in })
+        guard selection != .systemDefault else { return }
+        #expect(try route.deviceToPin(for: selection, devices: devices) == deskID)
+        #expect(route.requiredUID == desk.id)
+    }
+
+    @Test("a take with no other microphone stays on the cut-off one", arguments: [.systemDefault, builtInPin])
+    func runningTakeAlone(selection: AudioDeviceSelection) {
+        let devices = devices(hasDesk: false)
+        lid.close()
+        #expect(
+            AudioDeviceCatalog.isInputStillBound(
+                builtInID, uid: builtIn.id, selection: selection, devices: devices))
+    }
+
     @Test(
         "phones, headsets, aggregates and virtual devices never replace the built-in microphone",
         arguments: [
@@ -98,12 +144,13 @@ struct BuiltInMicrophoneTests {
         withExtendedLifetime(packets) {}
     }
 
-    private func devices(hasDesk: Bool) -> InputDeviceReader {
-        InputDeviceReader(
-            inputUID: { [builtInID: builtIn.id, deskID: desk.id][$0] },
+    private func devices(hasDesk: Bool, aggregatesBuiltIn: Bool = false) -> InputDeviceReader {
+        let defaultID = aggregatesBuiltIn ? aggregateID : builtInID
+        return InputDeviceReader(
+            inputUID: { [builtInID: builtIn.id, deskID: desk.id, aggregateID: "aggregate"][$0] },
             deviceID: { [builtIn.id: builtInID, desk.id: deskID][$0] },
-            defaultInputID: { hasDesk && lid.isClosed ? deskID : builtInID },
-            kind: { _ in .device }, isBluetooth: { _ in false },
+            defaultInputID: { hasDesk && lid.isClosed ? deskID : defaultID },
+            kind: { $0 == aggregateID ? .aggregate(soleInputUID: builtIn.id) : .device }, isBluetooth: { _ in false },
             isCutOff: { $0 == builtIn.id && lid.isClosed })
     }
 
