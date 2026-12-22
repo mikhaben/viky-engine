@@ -94,6 +94,7 @@ public final class LeasedAudioInput: AudioInput {
                 deliver: { admitted, _ in handoff.push(admitted.chunks) },
                 deviceEventRecipient: { [deviceEventRelay] in return { deviceEventRelay.send($0) } },
                 deviceEventsEnded: { [deviceEventRelay] in deviceEventRelay.finish() },
+                drained: { _ in handoff.finish() },
                 finished: { _ in handoff.finish() })
             defer {
                 state.capture = capture

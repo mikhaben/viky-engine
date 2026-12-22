@@ -82,6 +82,7 @@ final class InputCapture: Sendable {
     private let deliver: Delivery
     private let deviceEventRecipient: AudioDeviceEventRecipient
     private let deviceEventsEnded: @Sendable () -> Void
+    private let drained: (@Sendable (EngineFailure?) -> Void)?
     private let finished: @Sendable (EngineFailure?) -> Void
     private let state: Mutex<State>
 
@@ -89,7 +90,9 @@ final class InputCapture: Sendable {
         arbiter: InputArbiter, source: InputPacketSource, selection: AudioDeviceSelection,
         capacitySamples: Int, sharedBudget: AudioSampleBudget?, activator: SpeechActivator? = nil,
         deliver: @escaping Delivery, deviceEventRecipient: @escaping AudioDeviceEventRecipient,
-        deviceEventsEnded: @escaping @Sendable () -> Void, finished: @escaping @Sendable (EngineFailure?) -> Void
+        deviceEventsEnded: @escaping @Sendable () -> Void,
+        drained: (@Sendable (EngineFailure?) -> Void)? = nil,
+        finished: @escaping @Sendable (EngineFailure?) -> Void
     ) {
         self.arbiter = arbiter
         self.source = source
@@ -100,6 +103,7 @@ final class InputCapture: Sendable {
         self.deliver = deliver
         self.deviceEventRecipient = deviceEventRecipient
         self.deviceEventsEnded = deviceEventsEnded
+        self.drained = drained
         self.finished = finished
         self.state = Mutex(State(selection: selection))
     }
@@ -279,6 +283,13 @@ final class InputCapture: Sendable {
             ending = EngineFailure(
                 module: .audioInput, kind: .recoverable, code: "input-capture-failed",
                 message: "the microphone stream failed", underlying: String(describing: error))
+        }
+        if let drained {
+            let reported = state.withLock { state -> EngineFailure? in
+                state.outcome.failure = state.isCancelled ? nil : ending
+                return state.outcome.failure
+            }
+            drained(reported)
         }
         await beginClosing().value
         await close(ending)

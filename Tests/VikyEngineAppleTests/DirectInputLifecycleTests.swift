@@ -356,6 +356,30 @@ struct DirectInputLifecycleTests {
         #expect(stopped.failure == TimestampedInputFailure.deviceLost("other-built-in"))
     }
 
+    @Test("stop drains direct packets before slow hardware teardown finishes")
+    func stopDrainsBeforeSlowHardwareClose() async throws {
+        let teardownStarted = AsyncStream<Void>.makeStream()
+        let teardownGate = DispatchSemaphore(value: 0)
+        hardware.blockDirectStop(
+            entered: { teardownStarted.continuation.finish() },
+            wait: { teardownGate.wait() })
+        var packets = try await input.startTimestamped(on: device, capacitySamples: 16_000).makeAsyncIterator()
+        await runQueuedLifecycleWork()
+        let capture = try #require(hardware.captures.first)
+        capture.hear(0.5, milliseconds: 100)
+
+        let stopTask = Task { await input.stop() }
+        for await _ in teardownStarted.stream {}
+        let drained = await ending(of: &packets)
+        #expect(drained.delivered == [0, 1_600])
+        #expect(drained.failure == nil)
+        #expect(capture.isStopped == false)
+
+        teardownGate.signal()
+        await stopTask.value
+        #expect(capture.isStopped)
+    }
+
     enum RetryInterruption {
         case failureFirst
         case defaultFirst
@@ -378,6 +402,7 @@ private final class SyntheticHardware: Sendable {
         var defaultListener: UInt?
         var defaultListenerStatus: OSStatus = noErr
         var defaultOnInstall: String?
+        var stopHook: (entered: @Sendable () -> Void, wait: @Sendable () -> Void)?
     }
 
     private let state = Mutex(State())
@@ -436,6 +461,10 @@ private final class SyntheticHardware: Sendable {
 
     func loseOpenDevices() { state.withLock { $0.lostTargets = $0.targets } }
 
+    func blockDirectStop(entered: @escaping @Sendable () -> Void, wait: @escaping @Sendable () -> Void) {
+        state.withLock { $0.stopHook = (entered, wait) }
+    }
+
     func find(
         _ selection: AudioDeviceSelection, _ meetingCapture: Bool, _ timestamped: TimestampedInputRoute?
     ) throws(EngineFailure) -> DirectInputTarget? {
@@ -489,13 +518,20 @@ private final class SyntheticHardware: Sendable {
             failedOpens.continuation.yield(())
             throw failure
         }
+        let hook = state.withLock { $0.stopHook }
         let capture = SyntheticCapture(deviceUID: uid, tap: tap, onFailure: onFailure)
         if hasStartupPCM { capture.hear(startupLevel, milliseconds: 0) }
         state.withLock { $0.captures.append(capture) }
         return DirectCapture(
             beginDelivery: { capture.beginDelivery() },
             failure: { capture.failure },
-            stop: { capture.stop() })
+            stopDelivery: { capture.stopDelivery() },
+            stop: {
+                capture.stopDelivery()
+                hook?.entered()
+                hook?.wait()
+                capture.stop()
+            })
     }
 }
 
@@ -549,6 +585,10 @@ private final class SyntheticCapture: Sendable {
     func fail(_ failure: EngineFailure, isReported: Bool) {
         state.withLock { $0.failure = failure }
         if isReported { onFailure(failure) }
+    }
+
+    func stopDelivery() {
+        state.withLock { $0.isDelivering = false }
     }
 
     func stop() {

@@ -5,7 +5,20 @@ import VikyEngineCore
 struct DirectCapture: Sendable {
     let beginDelivery: @Sendable () -> Void
     let failure: @Sendable () -> EngineFailure?
+    let stopDelivery: @Sendable () -> Void
     let stop: @Sendable () -> Void
+
+    init(
+        beginDelivery: @escaping @Sendable () -> Void,
+        failure: @escaping @Sendable () -> EngineFailure?,
+        stopDelivery: @escaping @Sendable () -> Void = {},
+        stop: @escaping @Sendable () -> Void
+    ) {
+        self.beginDelivery = beginDelivery
+        self.failure = failure
+        self.stopDelivery = stopDelivery
+        self.stop = stop
+    }
 }
 
 struct DirectInputTarget: Sendable {
@@ -71,6 +84,7 @@ struct DirectInputTarget: Sendable {
                 return DirectCapture(
                     beginDelivery: { capture.beginDelivery() },
                     failure: capture.readFailure,
+                    stopDelivery: { capture.stopDelivery() },
                     stop: { capture.stop() })
             })
     }

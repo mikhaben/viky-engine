@@ -13,30 +13,6 @@ import os
 /// invisible from outside the process.
 private let log = Logger(subsystem: "com.mikeben.viky-engine", category: "audio-input")
 
-/// Serializes permission, graph mutation, and stop edges. Permission is part of a start's lifecycle
-/// transaction; letting two starts await it outside the serializer reopens the old stale-stream race.
-private actor AudioInputLifecycleLock {
-    private var locked = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func acquire() async {
-        if !locked {
-            locked = true
-            return
-        }
-        await withCheckedContinuation { waiters.append($0) }
-    }
-
-    func release() {
-        if let waiter = waiters.first {
-            waiters.removeFirst()
-            waiter.resume()
-        } else {
-            locked = false
-        }
-    }
-}
-
 public final class AppleAudioInput: AudioInput, @unchecked Sendable {
     /// Everything the graph needs to be rebuilt, and the only mutable state on the instance.
     private struct State: @unchecked Sendable {
@@ -630,13 +606,15 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
         // `lifecycleLock` serializes this against `start()`, so a stop always closes the graph that
         // is open when it runs; it can never interleave with a successor's start.
         await lifecycleLock.acquire()
-        state.withLock { state in
+        let detached = state.withLock { state in
             state.rebuildEpoch &+= 1
             // The graph closes completely. A retained engine is not trusted to release the device
             // once stopped: a retained voice-processing engine was seen holding the microphone, and
             // ducking other apps, for as long as the input sat idle.
-            Self.endCapture(&state)
+            return Self.endCapture(&state, deferHardwareClose: true)
         }
+        detached.0?.stop()
+        detached.1?.stop()
         let deviceRegistration = deviceEventTransitionLock.withLock { _ in
             state.withLock { state -> DeviceEventRegistration? in
                 defer { state.deviceEventRegistration = nil }
@@ -761,18 +739,25 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
         }
     }
 
-    private static func endCapture(_ state: inout State) {
+    @discardableResult
+    private static func endCapture(
+        _ state: inout State, deferHardwareClose: Bool = false
+    ) -> (AVAudioEngine?, DirectCapture?) {
         let timestamped = state.timestamped
         let handoff = state.handoff
+        var detached: (AVAudioEngine?, DirectCapture?) = (nil, nil)
         if let timestamped, state.liveInputBinding != nil {
-            timestamped.finish(with: handoff.directFailure?() ?? handoff.openFailure) { closeGraph(&state) }
+            timestamped.finish(with: handoff.directFailure?() ?? handoff.openFailure) {
+                detached = detachGraph(&state, stopHardware: !deferHardwareClose)
+            }
         } else {
             let direct = state.directCapture?.capture
-            closeGraph(&state)
+            detached = detachGraph(&state, stopHardware: !deferHardwareClose)
             timestamped?.finish(with: direct?.failure() ?? handoff.directFailure?() ?? handoff.openFailure)
         }
         state.sink?.finish()
         state.sink = nil
+        return detached
     }
 
     private static func openEngineGraph(
@@ -951,6 +936,12 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
     /// Tears the graph down and parks the sample cursor. Idempotent — a closed graph closes again to
     /// nothing, which is what makes `stop()` idempotent too.
     private static func closeGraph(_ state: inout State) {
+        _ = detachGraph(&state, stopHardware: true)
+    }
+
+    private static func detachGraph(
+        _ state: inout State, stopHardware: Bool
+    ) -> (AVAudioEngine?, DirectCapture?) {
         if let graph = state.timestampedGraph { state.timestamped?.discardOpening(graph) }
         state.liveInputBinding?.invalidate()
         state.liveInputBinding = nil
@@ -958,9 +949,14 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
             NotificationCenter.default.removeObserver(observer.raw)
             state.configObserver = nil
         }
-        state.engine?.inputNode.removeTap(onBus: 0)
-        state.engine?.stop()
-        state.directCapture?.capture.stop()
+        let engine = state.engine
+        let direct = state.directCapture?.capture
+        engine?.inputNode.removeTap(onBus: 0)
+        direct?.stopDelivery()
+        if stopHardware {
+            engine?.stop()
+            direct?.stop()
+        }
         (state.directCapture, state.handoff) = (nil, (nil, nil))
         // Read the cursor only once the engine is down: after `removeTap` and `stop`, the tap thread
         // is finished with it, so the next graph resumes from exactly where this one left off.
@@ -974,6 +970,7 @@ public final class AppleAudioInput: AudioInput, @unchecked Sendable {
         state.timestampSink = nil
         state.meetingCapture = false
         (state.timestamped, state.timestampedGraph) = (nil, nil)
+        return stopHardware ? (nil, nil) : (engine, direct)
     }
 
     private static func publishGraph(_ graph: TimestampedInputRoute.Graph?, in state: inout State) {

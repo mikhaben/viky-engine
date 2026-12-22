@@ -15,6 +15,7 @@
         private let notBefore: CMTime?
         private let queue = DispatchQueue(label: "com.mikeben.viky-engine.direct-audio-input")
         private let observers: [any NSObjectProtocol]
+        private let didStopDelivery = Atomic<Bool>(false)
 
         static func shouldUse(
             pinnedTransport: UInt32?, defaultInputTransport: UInt32?, meetingCapture: Bool
@@ -99,10 +100,15 @@
             queue.sync { receiver.beginDelivery() }
         }
 
-        func stop() {
+        func stopDelivery() {
+            guard !didStopDelivery.exchange(true, ordering: .relaxed) else { return }
             for observer in observers { NotificationCenter.default.removeObserver(observer) }
             output.setSampleBufferDelegate(nil, queue: nil)
             queue.sync { receiver.disable() }
+        }
+
+        func stop() {
+            stopDelivery()
             if session.isRunning { session.stopRunning() }
         }
 

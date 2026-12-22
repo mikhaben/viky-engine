@@ -80,6 +80,7 @@ public actor RustSession {
     private var inputWork: Task<Void, Never>?
     private var capture: Capture?
     private var transcription: Transcription?
+    private var cancelledSTTOperations: Set<UInt64> = []
     private var timers: [UInt64: Task<Void, Never>] = [:]
     private var deviceTask: Task<Void, Never>?
 
@@ -207,7 +208,7 @@ public actor RustSession {
         }
         if case .cancelTurn? = input { pendingCancellations -= 1 }
         await runArrivals()
-        if let input, await drainCapture(before: input) { await run(input) }
+        if let input, !isCancelledSTT(input), await drainCapture(before: input) { await run(input) }
         while !arrivals.isEmpty { await runArrivals() }
         if waitingToApply.isEmpty {
             isApplying = false
@@ -238,18 +239,79 @@ public actor RustSession {
             }
         guard endsCapture else { return true }
         closeInput()
-        await hold { (isClosingInput || capture?.isReading == true) && !isInterrupted }
+        await hold { (capture?.isOpening == true || capture?.isReading == true) && !isInterrupted }
         await runArrivals()
         return !isInterrupted
+    }
+
+    private func isCancelledSTT(_ input: BridgeInput) -> Bool {
+        switch input {
+        case .sttResult(let stt, _), .sttEnded(let stt), .sttFailed(let stt, _), .sttCancelled(let stt):
+            cancelledSTTOperations.contains(stt)
+        default:
+            false
+        }
     }
 
     private func run(_ input: BridgeInput, charge: SampleCharge? = nil) async {
         var next: BridgeInput? = input
         while let current = next {
             let effects = reduce(current, elapsedNanoseconds())
-            activity.turnReduced(by: effects)
-            next = await perform(effects, for: current, charge: charge)
+            if overlapsHardwareClose(effects) {
+                next = await performOverlappedClose(effects, for: current, charge: charge)
+            } else {
+                activity.turnReduced(by: effects)
+                next = await perform(effects, for: current, charge: charge)
+            }
         }
+    }
+
+    private func overlapsHardwareClose(_ effects: [BridgeEffect]) -> Bool {
+        guard isClosingInput else { return false }
+        var hasStopCapture = false
+        var startsRecognition = false
+        for effect in effects {
+            switch effect {
+            case .stopCapture: hasStopCapture = true
+            case .beginBatchSTT, .finalizeSTT: startsRecognition = true
+            default: continue
+            }
+        }
+        return hasStopCapture && startsRecognition
+    }
+
+    private func performOverlappedClose(
+        _ effects: [BridgeEffect], for input: BridgeInput, charge: SampleCharge?
+    ) async -> BridgeInput? {
+        var deferred: [BridgeEffect] = []
+        for effect in effects {
+            switch effect {
+            case .stopCapture:
+                closeInput()
+                capture?.reader?.cancel()
+                capture = nil
+                reconsiderHolds()
+            case .cancelTimer(let timer):
+                timers.removeValue(forKey: timer)?.cancel()
+            case .beginBatchSTT(let stt):
+                beginTranscription(
+                    stt, of: .samples(liveTake.samples, sampleRate: Self.sampleRate), charge: liveTake.charge)
+            case .finalizeSTT(let stt):
+                if transcription?.operation == stt { transcription?.queue?.finish() }
+            default:
+                deferred.append(effect)
+            }
+        }
+        while isClosingInput && !isShutdownRequested {
+            if isInterrupted { cancelTranscription() }
+            await withCheckedContinuation { holds.append($0) }
+        }
+        if isInterrupted {
+            cancelTranscription()
+            return nil
+        }
+        activity.turnReduced(by: deferred)
+        return await perform(deferred, for: input, charge: charge)
     }
 
     private func perform(
@@ -265,6 +327,7 @@ public actor RustSession {
             case .resetTake:
                 liveTake = Take()
                 retainedTake = nil
+                cancelledSTTOperations.removeAll()
             case .admitAudio(let toTake, let toSTT):
                 guard let charge else {
                     preconditionFailure("the session admits only audio that its sample budget has counted")
@@ -492,6 +555,7 @@ public actor RustSession {
     }
 
     private func cancelTranscription() {
+        if let stt = transcription?.operation { cancelledSTTOperations.insert(stt) }
         transcription?.queue?.discard()
         transcription?.task.cancel()
         transcription = nil

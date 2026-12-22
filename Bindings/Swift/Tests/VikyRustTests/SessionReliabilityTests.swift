@@ -428,6 +428,106 @@ struct SessionReliabilityTests {
         #expect(await session.takeAudio(for: 1) == first + second)
         #expect(await input.log == ["start", "stop"])
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func recognitionStartsWhileAudioHardwareIsStillClosing(finishesBeforeClose: Bool) async throws {
+        let arbiter = try InputArbiter()
+        let closeGate = Gate()
+        let sttStarted = Gate()
+        let sttRelease = Gate()
+        let sttFinished = Gate()
+        let (feed, packets) = InputPacketSource.Packets.makeStream()
+        let source = InputPacketSource(
+            devices: { [desk] }, observeDevices: { _ in return {} },
+            route: { _ in InputPacketSource.Route(deviceUID: desk.id) { _ in feed } },
+            select: { _ in },
+            stop: {
+                packets.finish()
+                await closeGate.wait()
+            },
+            now: { 0 })
+        let input = try LeasedAudioInput(arbiter: arbiter, source: source, capacitySamples: 16_000)
+        let stt = BatchGateSTT(
+            started: sttStarted, release: finishesBeforeClose ? nil : sttRelease, finished: sttFinished)
+        let session = try RustSession(modules: EngineModules(audio: input, stt: stt), policy: recordingPolicy())
+        let events = await session.events()
+        let collected = Mutex<[String]>([])
+        let collector = Task {
+            for await event in events { collected.withLock { $0.append(describe(event)) } }
+        }
+
+        await session.send(.startTurn(origin: .human, transcribe: true))
+        packets.yield(
+            TimestampedInputPacket(
+                samples: first, startSample: 0, captureNanoseconds: 0, graphEpoch: 1, deviceUID: desk.id))
+        while !collected.withLock({ $0.contains("level") }) { await Task.yield() }
+
+        async let stopping: Void = session.send(.stopTurn)
+        await sttStarted.wait()
+        if finishesBeforeClose { await sttFinished.wait() }
+
+        let rival = try LeasedAudioInput(arbiter: arbiter, source: source, capacitySamples: 16_000)
+        let busyError = await #expect(throws: EngineFailure.self) { _ = try await rival.start() }
+        #expect(busyError?.code == "input-busy")
+        let beforeClose = collected.withLock { $0 }
+        #expect(beforeClose == ["started 1", "capturing", "level"])
+
+        await closeGate.open()
+        await stopping
+        if !finishesBeforeClose {
+            while !collected.withLock({ $0.contains("transcribing") }) { await Task.yield() }
+            await sttRelease.open()
+        }
+        while !collected.withLock({ $0.contains("idle") }) { await Task.yield() }
+
+        #expect(
+            collected.withLock { $0 } == [
+                "started 1", "capturing", "level", "transcribing", "completed 1 \(first.count)", "idle",
+            ])
+        let next = try LeasedAudioInput(arbiter: arbiter, source: source, capacitySamples: 16_000)
+        _ = try await next.start()
+        await next.stop()
+        await session.shutdown()
+        await collector.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingDuringASlowCloseCancelsOverlappedRecognitionWithoutEmittingTranscribing() async throws {
+        let arbiter = try InputArbiter()
+        let closeGate = Gate()
+        let sttStarted = Gate()
+        let sttCancelled = Gate()
+        let (feed, packets) = InputPacketSource.Packets.makeStream()
+        let source = InputPacketSource(
+            devices: { [desk] }, observeDevices: { _ in return {} },
+            route: { _ in InputPacketSource.Route(deviceUID: desk.id) { _ in feed } },
+            select: { _ in },
+            stop: {
+                packets.finish()
+                await closeGate.wait()
+            },
+            now: { 0 })
+        let input = try LeasedAudioInput(arbiter: arbiter, source: source, capacitySamples: 16_000)
+        let stt = BatchGateSTT(started: sttStarted, release: Gate(), cancelled: sttCancelled)
+        let session = try RustSession(modules: EngineModules(audio: input, stt: stt), policy: recordingPolicy())
+        let events = await session.events()
+
+        await session.send(.startTurn(origin: .human, transcribe: true))
+        packets.yield(
+            TimestampedInputPacket(
+                samples: first, startSample: 0, captureNanoseconds: 0, graphEpoch: 1, deviceUID: desk.id))
+
+        async let stopping: Void = session.send(.stopTurn)
+        await sttStarted.wait()
+        async let cancelling: Void = session.send(.cancelTurn(reason: .user))
+        await sttCancelled.wait()
+        await closeGate.open()
+        await stopping
+        await cancelling
+
+        #expect(await trace(of: events, through: "idle") == ["started 1", "capturing", "level", "cancelled 1", "idle"])
+        await session.shutdown()
+    }
 }
 
 enum CaptureEnd: CaseIterable, Sendable {
@@ -591,6 +691,55 @@ private final class ScriptedSTT: STTEngine {
             continuation.finish(throwing: error)
         }
         return results
+    }
+}
+
+private final class BatchGateSTT: STTEngine {
+    let id = ModuleID(rawValue: "batch-gate-stt")
+    let capabilities = STTCapabilities(streaming: false, wantsSampleRate: 16_000)
+    private let started: Gate
+    private let release: Gate?
+    private let finished: Gate?
+    private let cancelled: Gate?
+
+    init(started: Gate, release: Gate? = nil, finished: Gate? = nil, cancelled: Gate? = nil) {
+        self.started = started
+        self.release = release
+        self.finished = finished
+        self.cancelled = cancelled
+    }
+
+    func isAvailable() async -> Bool { true }
+
+    func prepare() async throws(EngineFailure) {}
+
+    func transcribe(_ audio: STTAudioSource) -> AsyncThrowingStream<STTResult, Error> {
+        let count = if case .samples(let samples, _) = audio { samples.count } else { 0 }
+        let (started, release, finished, cancelled) = (started, release, finished, cancelled)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                await started.open()
+                if let release {
+                    await withTaskCancellationHandler {
+                        await release.wait()
+                    } onCancel: {
+                        Task {
+                            await cancelled?.open()
+                            await release.open()
+                        }
+                    }
+                }
+                if Task.isCancelled {
+                    await cancelled?.open()
+                    continuation.finish(throwing: CancellationError())
+                    return
+                }
+                continuation.yield(STTResult(text: "\(count)", state: .final))
+                continuation.finish()
+                await finished?.open()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
     }
 }
 
