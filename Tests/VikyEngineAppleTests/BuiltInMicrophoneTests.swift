@@ -7,9 +7,11 @@ import VikyEngineCore
 
 private let builtIn = AudioDevice(id: BuiltInMicrophone.uid, name: "MacBook Pro Microphone")
 private let desk = AudioDevice(id: "desk", name: "Desk microphone")
+private let airPods = AudioDevice(id: "airpods", name: "AirPods")
 private let builtInID: AudioDeviceID = 1
 private let deskID: AudioDeviceID = 2
 private let aggregateID: AudioDeviceID = 3
+private let airPodsID: AudioDeviceID = 4
 private let builtInPin = AudioDeviceSelection.device(uid: builtIn.id, modelID: nil)
 private let deskPin = AudioDeviceSelection.device(uid: desk.id, modelID: nil)
 
@@ -236,40 +238,64 @@ struct BuiltInMicrophoneTests {
         #expect(lid.listens == 2)
     }
 
+    private enum FallbackInput: String, CaseIterable {
+        case wired
+        case wireless
+        case none
+    }
+
     @Test(
-        "a per-packet device check reads the lid state at most once",
+        "a per-packet device check reads the lid state at most once and falls back across wired, wireless, or none",
         arguments: [AudioDeviceSelection.systemDefault, builtInPin], [false, true])
     func deviceCheckReadsLidAtMostOnce(selection: AudioDeviceSelection, closed: Bool) {
         if closed { lid.close() } else { lid.open() }
-        for hasDesk in [false, true] {
+        for fallback in FallbackInput.allCases {
             let lidReads = Mutex(0)
+            let wired: [AudioDeviceID] = fallback == .wired ? [builtInID, deskID] : [builtInID]
+            let rawDefault: AudioDeviceID = fallback == .wireless ? airPodsID : builtInID
             let reader = InputDeviceReader(
-                inputUID: { [builtInID: builtIn.id, deskID: desk.id][$0] },
-                deviceID: { [builtIn.id: builtInID, desk.id: deskID][$0] },
+                inputUID: { [builtInID: builtIn.id, deskID: desk.id, airPodsID: airPods.id][$0] },
+                deviceID: { [builtIn.id: builtInID, desk.id: deskID, airPods.id: airPodsID][$0] },
                 defaultInputID: {
-                    if hasDesk && lid.isClosed { return deskID }
-                    return builtInID
+                    switch fallback {
+                    case .wired: lid.isClosed ? deskID : builtInID
+                    case .wireless: airPodsID
+                    case .none: builtInID
+                    }
                 },
                 kind: { _ in .device },
-                isBluetooth: { _ in false },
+                isBluetooth: { $0 == airPodsID },
                 isCutOff: { uid in
                     guard uid == builtIn.id else { return false }
                     lidReads.withLock { $0 += 1 }
                     return lid.isClosed
                 },
-                rawDefaultInputID: { builtInID })
-            let wired = hasDesk ? [builtInID, deskID] : [builtInID]
+                rawDefaultInputID: { rawDefault })
 
+            let expectedBuiltInBound: Bool =
+                switch (selection, closed, fallback) {
+                case (_, true, .wired), (_, true, .wireless): false
+                case (.systemDefault, false, .wireless): false
+                default: true
+                }
             let bound = AudioDeviceCatalog.isInputStillBound(
                 builtInID, uid: builtIn.id, selection: selection, devices: reader, wiredInputs: { wired })
-            #expect(bound == !(closed && hasDesk))
+            #expect(bound == expectedBuiltInBound)
             #expect(lidReads.withLock { $0 } <= 1)
 
-            lidReads.withLock { $0 = 0 }
-            let deskBound = AudioDeviceCatalog.isInputStillBound(
-                deskID, uid: desk.id, selection: selection, devices: reader, wiredInputs: { wired })
-            #expect(deskBound == (selection != .systemDefault || (closed && hasDesk)))
-            #expect(lidReads.withLock { $0 } <= 1)
+            if fallback == .wired {
+                lidReads.withLock { $0 = 0 }
+                let deskBound = AudioDeviceCatalog.isInputStillBound(
+                    deskID, uid: desk.id, selection: selection, devices: reader, wiredInputs: { wired })
+                #expect(deskBound == (selection != .systemDefault || closed))
+                #expect(lidReads.withLock { $0 } <= 1)
+            } else if fallback == .wireless {
+                lidReads.withLock { $0 = 0 }
+                let airPodsBound = AudioDeviceCatalog.isInputStillBound(
+                    airPodsID, uid: airPods.id, selection: selection, devices: reader, wiredInputs: { wired })
+                #expect(airPodsBound == true)
+                #expect(lidReads.withLock { $0 } <= 1)
+            }
         }
     }
 }

@@ -130,35 +130,39 @@ enum AudioDeviceCatalog {
             }
         }
         let idKind = devices.kind(id)
-        let micUID: String = if case .aggregate(let soleInputUID) = idKind { soleInputUID } else { uid }
-        let cutOff = isCutOff(micUID)
-        let scoped = InputDeviceReader(
+        let lookupReader = InputDeviceReader(
             inputUID: { $0 == id ? uid : devices.inputUID($0) },
             deviceID: devices.deviceID,
             defaultInputID: devices.defaultInputID,
             kind: { $0 == id ? idKind : devices.kind($0) },
             isBluetooth: devices.isBluetooth,
             isCutOff: isCutOff)
-        if cutOff {
-            let hasReplacement: Bool
-            if devices.rawDefaultInputID != nil {
-                hasReplacement =
-                    (try? BuiltInMicrophone.replacement(
-                        for: id, devices: scoped, wiredInputs: wiredInputs)) != nil
-            } else {
-                hasReplacement = scoped.replacement(for: id) != nil
+        let cachedDefault = Mutex<AudioDeviceID??>(nil)
+        let defaultInputID: @Sendable () -> AudioDeviceID? = {
+            cachedDefault.withLock { cached in
+                if let cached { return cached }
+                let value: AudioDeviceID?
+                if let rawDefault = devices.rawDefaultInputID {
+                    let systemDefault = rawDefault()
+                    value =
+                        (try? BuiltInMicrophone.replacement(
+                            for: systemDefault, devices: lookupReader, wiredInputs: wiredInputs)) ?? systemDefault
+                } else {
+                    value = devices.defaultInputID()
+                }
+                cached = .some(value)
+                return value
             }
-            if hasReplacement { return false }
         }
-        guard selection == .systemDefault else { return true }
-        if let rawDefault = devices.rawDefaultInputID {
-            guard let systemDefault = rawDefault() else { return false }
-            if systemDefault == id { return true }
-            return
-                (try? BuiltInMicrophone.replacement(
-                    for: systemDefault, devices: scoped, wiredInputs: wiredInputs)) == id
-        }
-        return scoped.defaultInputID() == id
+        let scoped = InputDeviceReader(
+            inputUID: lookupReader.inputUID,
+            deviceID: lookupReader.deviceID,
+            defaultInputID: defaultInputID,
+            kind: lookupReader.kind,
+            isBluetooth: lookupReader.isBluetooth,
+            isCutOff: isCutOff)
+        guard scoped.replacement(for: id) == nil else { return false }
+        return selection != .systemDefault || scoped.defaultInputID() == id
     }
 
     static func inputKind(_ id: AudioDeviceID) -> InputDeviceKind {
