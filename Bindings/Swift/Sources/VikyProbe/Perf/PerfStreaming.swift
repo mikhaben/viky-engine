@@ -38,14 +38,14 @@ func encoderPasses(for samples: Int) -> Int {
     try await measureStop()
 }
 
-private struct DecodeLoad {
+struct DecodeLoad {
     var decodes = 0
     var passes = 0
     var decodedSeconds = 0.0
     var afterStop = 0
 }
 
-private final class ScriptedSpeech: Sendable {
+final class ScriptedSpeech: Sendable {
     let shape: SpeechShape
     let decodeTime: Duration
     private let state = Mutex((load: DecodeLoad(), stopped: false))
@@ -92,7 +92,7 @@ private final class ScriptedSpeech: Sendable {
     }
 }
 
-private func positionedChunk(at start: Int) -> [Float] {
+func positionedChunk(at start: Int) -> [Float] {
     (start..<start + chunkSamples).map { Float(Double($0) / Double(1 << 22)) }
 }
 
