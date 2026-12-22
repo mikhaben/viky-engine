@@ -101,7 +101,7 @@ public struct RustLocalSTTEngine: STTEngine {
                 switch effect {
                 case .decode(let request):
                     let (input, evidence) = await perform(
-                        request, on: window[request.samples], sampleRate: sampleRate)
+                        request, on: window, sampleRate: sampleRate)
                     following += take.step(input, samples: decodedTake, evidence: evidence)
                 case .discardAudio(let before): window.discard(before: before)
                 case .update(let result): emit(result)
@@ -117,17 +117,17 @@ public struct RustLocalSTTEngine: STTEngine {
     }
 
     private func perform(
-        _ request: RecognitionDecodeRequest, on samples: [Float], sampleRate: Double
+        _ request: RecognitionDecodeRequest, on window: RecordedWindow, sampleRate: Double
     ) async -> (RecognitionInput, RecognitionEvidence) {
         guard !Task.isCancelled else { return (.cancel, .unavailable) }
         do {
-            let padded = samples + repeatElement(0, count: request.trailingSilence)
             let decoded = try await recognizer.decode(
-                samples: padded, sampleRate: sampleRate, language: request.language, prompt: request.prompt)
+                samples: window.padded(request.samples, trailingSilence: request.trailingSilence),
+                sampleRate: sampleRate, language: request.language, prompt: request.prompt)
             guard !Task.isCancelled else { return (.cancel, .unavailable) }
             var evidence = RecognitionEvidence.unavailable
             if let speechDetector, decoded.text.allSatisfy(\.isWhitespace) {
-                evidence = await speechDetector.evidence(in: samples, sampleRate: sampleRate)
+                evidence = await speechDetector.evidence(in: window.array(for: request.samples), sampleRate: sampleRate)
             }
             return (.decoded(request.operation, decoded), evidence)
         } catch {
@@ -161,8 +161,25 @@ private struct RecordedWindow {
         self.samples = samples
     }
 
-    subscript(range: Range<Int>) -> [Float] {
-        Array(samples[(range.lowerBound - start)..<(range.upperBound - start)])
+    subscript(range: Range<Int>) -> ArraySlice<Float> {
+        samples[(range.lowerBound - start)..<(range.upperBound - start)]
+    }
+
+    func array(for range: Range<Int>) -> [Float] {
+        if range.lowerBound == start, range.upperBound == start + samples.count { return samples }
+        return Array(self[range])
+    }
+
+    func padded(_ range: Range<Int>, trailingSilence: Int) -> [Float] {
+        if trailingSilence == 0, range.lowerBound == start, range.upperBound == start + samples.count {
+            return samples
+        }
+        let slice = self[range]
+        var buffer: [Float] = []
+        buffer.reserveCapacity(slice.count + trailingSilence)
+        buffer.append(contentsOf: slice)
+        buffer.append(contentsOf: repeatElement(0, count: trailingSilence))
+        return buffer
     }
 
     mutating func append(_ chunk: [Float]) {

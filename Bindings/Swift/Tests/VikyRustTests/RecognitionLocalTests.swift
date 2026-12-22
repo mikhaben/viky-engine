@@ -1,4 +1,6 @@
+import Darwin
 import Foundation
+import Synchronization
 import Testing
 import VikyEngineAppleSTT
 import VikyEngineCore
@@ -197,4 +199,55 @@ struct RecognitionLocalTests {
         #expect((error as? EngineFailure)?.code == "stt-batch-only")
         #expect(script.calls.isEmpty)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aLocalBatchTakeMakesAtMostOneFullCopyBeforeDecoding() async throws {
+        let sampleCount = 2_000_000
+        let takeBytes = sampleCount * MemoryLayout<Float>.stride
+        let samples = [Float](repeating: 0.25, count: sampleCount)
+        let parakeet = RustLocalSTTEngine(model: Self.parakeet) { received, _, _, _ in
+            #expect(received.count == sampleCount + 16_000)
+            return NativeDecodeResult(text: "ok", confidence: 0.9)
+        }
+        let parakeetCopies = try await countLargeAllocations(atLeast: takeBytes) {
+            _ = try await results(of: parakeet.transcribe(.samples(samples, sampleRate: 16_000)))
+        }
+        #expect(parakeetCopies <= 1)
+
+        let whisper = RustLocalSTTEngine(model: Self.whisper) { received, _, _, _ in
+            #expect(received.count == sampleCount)
+            return NativeDecodeResult(text: "ok", confidence: 0.9)
+        }
+        let whisperCopies = try await countLargeAllocations(atLeast: takeBytes) {
+            _ = try await results(of: whisper.transcribe(.samples(samples, sampleRate: 16_000)))
+        }
+        #expect(whisperCopies == 0)
+    }
+}
+
+private typealias TestMallocLogger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
+private let largeAllocationThreshold = Atomic<Int>(Int.max)
+private let largeAllocationCount = Atomic<Int>(0)
+
+private let recordLargeAllocation: TestMallocLogger = { type, _, second, third, _, _ in
+    guard type & 2 != 0 else { return }
+    let size = Int(bitPattern: type & 4 != 0 ? third : second)
+    if size >= largeAllocationThreshold.load(ordering: .relaxed) {
+        _ = largeAllocationCount.wrappingAdd(1, ordering: .relaxed)
+    }
+}
+
+private func countLargeAllocations(atLeast bytes: Int, during body: () async throws -> Void) async throws -> Int {
+    let symbol = try #require(dlsym(UnsafeMutableRawPointer(bitPattern: -2), "malloc_logger"))
+    let logger = symbol.assumingMemoryBound(to: TestMallocLogger?.self)
+    let previous = logger.pointee
+    largeAllocationThreshold.store(bytes, ordering: .relaxed)
+    largeAllocationCount.store(0, ordering: .relaxed)
+    logger.pointee = recordLargeAllocation
+    defer {
+        logger.pointee = previous
+        largeAllocationThreshold.store(Int.max, ordering: .relaxed)
+    }
+    try await body()
+    return largeAllocationCount.load(ordering: .relaxed)
 }
