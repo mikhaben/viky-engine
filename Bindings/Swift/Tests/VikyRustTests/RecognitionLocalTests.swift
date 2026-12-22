@@ -223,6 +223,43 @@ struct RecognitionLocalTests {
         }
         #expect(whisperCopies == 0)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aCompletelySilentStreamingTakeSkipsTheModel() async throws {
+        let script = DecodeScript([])
+        let engine = RustLocalSTTEngine(model: Self.parakeet, streaming: true, decode: script.decode)
+        let silence = [Float](repeating: 0, count: 5 * 16_000)
+
+        let heard = try await results(
+            of: engine.transcribe(.stream(chunked(silence, by: 1_600), sampleRate: 16_000)))
+
+        #expect(script.calls.isEmpty)
+        #expect(heard.last?.state == .final)
+        #expect(heard.last?.text == "")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func quietNonZeroAudioStillReachesTheModelAndSilenceAfterACommitIsSkipped() async throws {
+        let quiet = [Float](repeating: 1e-6, count: 2 * 16_000)
+        let quietScript = DecodeScript([
+            NativeDecodeResult(text: "", confidence: 0),
+            NativeDecodeResult(text: "", confidence: 0),
+            NativeDecodeResult(text: "", confidence: 0),
+        ])
+        let quietEngine = RustLocalSTTEngine(model: Self.parakeet, streaming: true, decode: quietScript.decode)
+        _ = try await results(of: quietEngine.transcribe(.stream(chunked(quiet, by: 16_000), sampleRate: 16_000)))
+        #expect(quietScript.calls.count == 3)
+
+        let passage = Self.passage(confidenceOfSeven: 0.9)
+        let afterCommitScript = DecodeScript([passage, passage, passage])
+        let afterCommitEngine = RustLocalSTTEngine(
+            model: Self.parakeet, streaming: true, decode: afterCommitScript.decode)
+        let audio = tone(32_000) + [Float](repeating: 0, count: 64_000)
+        let heard = try await results(
+            of: afterCommitEngine.transcribe(.stream(chunked(audio, by: 16_000), sampleRate: 16_000)))
+        #expect(afterCommitScript.calls.count == 3)
+        #expect(heard.last?.text == "One two. Three four. Five six. Seven eight.")
+    }
 }
 
 private typealias TestMallocLogger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void

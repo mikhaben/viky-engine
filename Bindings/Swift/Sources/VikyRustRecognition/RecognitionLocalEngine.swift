@@ -76,7 +76,7 @@ public struct RustLocalSTTEngine: STTEngine {
         _ chunks: AsyncStream<[Float]>, sampleRate: Double, hints: STTHints, emit: @Sendable (STTResult) -> Void
     ) async throws -> STTResult {
         let take = try RecognitionTake(config(for: work, sampleRate: sampleRate, hints: hints))
-        var window = RecordedWindow(samples: [])
+        var window = RecordedWindow(samples: [], tracksSignal: true)
         for await chunk in chunks {
             window.append(chunk)
             let settled = try await settle(
@@ -101,7 +101,7 @@ public struct RustLocalSTTEngine: STTEngine {
                 switch effect {
                 case .decode(let request):
                     let (input, evidence) = await perform(
-                        request, on: window, sampleRate: sampleRate)
+                        request, on: window, sampleRate: sampleRate, skipsDigitalSilence: decodedTake.isEmpty)
                     following += take.step(input, samples: decodedTake, evidence: evidence)
                 case .discardAudio(let before): window.discard(before: before)
                 case .update(let result): emit(result)
@@ -117,13 +117,19 @@ public struct RustLocalSTTEngine: STTEngine {
     }
 
     private func perform(
-        _ request: RecognitionDecodeRequest, on window: RecordedWindow, sampleRate: Double
+        _ request: RecognitionDecodeRequest, on window: RecordedWindow, sampleRate: Double,
+        skipsDigitalSilence: Bool
     ) async -> (RecognitionInput, RecognitionEvidence) {
         guard !Task.isCancelled else { return (.cancel, .unavailable) }
         do {
-            let decoded = try await recognizer.decode(
-                samples: window.padded(request.samples, trailingSilence: request.trailingSilence),
-                sampleRate: sampleRate, language: request.language, prompt: request.prompt)
+            let decoded =
+                if skipsDigitalSilence, window.isAllZero(request.samples) {
+                    NativeDecodeResult(text: "", confidence: 0)
+                } else {
+                    try await recognizer.decode(
+                        samples: window.padded(request.samples, trailingSilence: request.trailingSilence),
+                        sampleRate: sampleRate, language: request.language, prompt: request.prompt)
+                }
             guard !Task.isCancelled else { return (.cancel, .unavailable) }
             var evidence = RecognitionEvidence.unavailable
             if let speechDetector, decoded.text.allSatisfy(\.isWhitespace) {
@@ -156,13 +162,25 @@ public struct RustLocalSTTEngine: STTEngine {
 private struct RecordedWindow {
     private var samples: [Float]
     private var start = 0
+    private let tracksSignal: Bool
+    private var lastNonZeroSample: Int?
 
-    init(samples: [Float]) {
+    init(samples: [Float], tracksSignal: Bool = false) {
         self.samples = samples
+        self.tracksSignal = tracksSignal
+        if tracksSignal { self.lastNonZeroSample = Self.lastNonZeroIndex(in: samples) }
     }
 
     subscript(range: Range<Int>) -> ArraySlice<Float> {
         samples[(range.lowerBound - start)..<(range.upperBound - start)]
+    }
+
+    func isAllZero(_ range: Range<Int>) -> Bool {
+        if tracksSignal {
+            guard let last = lastNonZeroSample, last >= range.lowerBound else { return true }
+            if range.upperBound >= start + samples.count { return false }
+        }
+        return self[range].allSatisfy { $0 == 0 }
     }
 
     func array(for range: Range<Int>) -> [Float] {
@@ -183,11 +201,23 @@ private struct RecordedWindow {
     }
 
     mutating func append(_ chunk: [Float]) {
+        if tracksSignal, let last = Self.lastNonZeroIndex(in: chunk) {
+            lastNonZeroSample = start + samples.count + last
+        }
         samples.append(contentsOf: chunk)
     }
 
     mutating func discard(before end: Int) {
         samples.removeFirst(end - start)
         start = end
+    }
+
+    private static func lastNonZeroIndex(in chunk: [Float]) -> Int? {
+        var index = chunk.count
+        while index > 0 {
+            index -= 1
+            if chunk[index] != 0 { return index }
+        }
+        return nil
     }
 }
