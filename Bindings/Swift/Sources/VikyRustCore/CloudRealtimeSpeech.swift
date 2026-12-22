@@ -67,17 +67,27 @@ enum CloudRealtimeSpeech {
         while index > start {
             let ch = chars[index]
             let nextIsBoundary = index + 1 >= chars.count || chars[index + 1].isWhitespace
+            let nextIsClosing = index + 1 < chars.count && isClosingDelimiter(chars[index + 1])
             if sentenceCut == nil {
                 if ch == "\n" {
                     sentenceCut = index + 1
-                } else if isSentenceEnd(ch) && nextIsBoundary {
+                } else if isUnspacedSentenceEnd(ch), nextIsClosing == false {
                     sentenceCut = index + 1
-                } else if isClosingDelimiter(ch), index > start, isSentenceEnd(chars[index - 1]), nextIsBoundary {
+                } else if isSpacedSentenceEnd(ch) && nextIsBoundary {
                     sentenceCut = index + 1
+                } else if isClosingDelimiter(ch), index > start {
+                    let prev = chars[index - 1]
+                    if isUnspacedSentenceEnd(prev) || (isSpacedSentenceEnd(prev) && nextIsBoundary) {
+                        sentenceCut = index + 1
+                    }
                 }
             }
-            if clauseCut == nil, isClauseSeparator(ch), nextIsBoundary {
-                clauseCut = index + 1
+            if clauseCut == nil {
+                if isUnspacedClauseSeparator(ch), nextIsClosing == false {
+                    clauseCut = index + 1
+                } else if isSpacedClauseSeparator(ch) && nextIsBoundary {
+                    clauseCut = index + 1
+                }
             }
             if spaceCut == nil, ch.isWhitespace {
                 spaceCut = index
@@ -87,19 +97,75 @@ enum CloudRealtimeSpeech {
         }
         if let sentenceCut, sentenceCut > start { return sentenceCut }
         if let clauseCut, clauseCut > start { return clauseCut }
-        if let spaceCut, spaceCut > start { return spaceCut }
+        let wordCut = lastWordBoundary(in: chars, start: start, limitEnd: limitEnd)
+        if let best = [spaceCut, wordCut].compactMap({ $0 }).max(), best > start {
+            return best
+        }
         return limitEnd
     }
 
-    private static func isSentenceEnd(_ ch: Character) -> Bool {
-        ch == "." || ch == "!" || ch == "?" || ch == "。" || ch == "！" || ch == "？"
+    private static func lastWordBoundary(in chars: [Character], start: Int, limitEnd: Int) -> Int? {
+        let windowEnd = min(chars.count, limitEnd + 64)
+        let slice = String(chars[start..<windowEnd])
+        let limitOffset = limitEnd - start
+        var indexToOffset: [String.Index: Int] = [:]
+        indexToOffset.reserveCapacity(windowEnd - start + 1)
+        var cursor = slice.startIndex
+        for offset in 0..<(windowEnd - start) {
+            indexToOffset[cursor] = offset
+            cursor = slice.index(after: cursor)
+        }
+        indexToOffset[slice.endIndex] = windowEnd - start
+
+        var bestOffset: Int?
+        slice.enumerateSubstrings(in: slice.startIndex..<slice.endIndex, options: .byWords) { _, range, _, stop in
+            guard let lower = indexToOffset[range.lowerBound],
+                let upper = indexToOffset[range.upperBound]
+            else { return }
+            if upper <= limitOffset {
+                if upper > 0, isSafeCutStart(in: chars, at: start + upper) {
+                    bestOffset = max(bestOffset ?? 0, upper)
+                }
+            } else if lower < limitOffset {
+                if lower > 0, isSafeCutStart(in: chars, at: start + lower) {
+                    bestOffset = max(bestOffset ?? 0, lower)
+                }
+                stop = true
+            } else {
+                stop = true
+            }
+        }
+        return bestOffset.map { start + $0 }
+    }
+
+    private static func isSafeCutStart(in chars: [Character], at index: Int) -> Bool {
+        guard index < chars.count else { return true }
+        let ch = chars[index]
+        return isClosingDelimiter(ch) == false
+            && isUnspacedSentenceEnd(ch) == false
+            && isSpacedSentenceEnd(ch) == false
+            && isUnspacedClauseSeparator(ch) == false
+            && isSpacedClauseSeparator(ch) == false
+    }
+
+    private static func isUnspacedSentenceEnd(_ ch: Character) -> Bool {
+        ch == "。" || ch == "！" || ch == "？" || ch == "｡" || ch == "۔" || ch == "।" || ch == "॥"
+    }
+
+    private static func isSpacedSentenceEnd(_ ch: Character) -> Bool {
+        ch == "." || ch == "!" || ch == "?"
     }
 
     private static func isClosingDelimiter(_ ch: Character) -> Bool {
         ch == "\"" || ch == "'" || ch == "”" || ch == "’" || ch == ")" || ch == "]"
+            || ch == "」" || ch == "』" || ch == "）" || ch == "】" || ch == "》"
     }
 
-    private static func isClauseSeparator(_ ch: Character) -> Bool {
+    private static func isUnspacedClauseSeparator(_ ch: Character) -> Bool {
+        ch == "、" || ch == "，" || ch == "；" || ch == "："
+    }
+
+    private static func isSpacedClauseSeparator(_ ch: Character) -> Bool {
         ch == "," || ch == ";" || ch == ":" || ch == "—" || ch == "–"
     }
 

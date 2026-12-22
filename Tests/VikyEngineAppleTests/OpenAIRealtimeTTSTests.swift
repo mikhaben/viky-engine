@@ -108,6 +108,12 @@ struct OpenAIRealtimeTTSTests {
             backend: Self.appleBackend)
     }
 
+    @Test func realtimeSplitterHandlesUnspacedScriptsAndCombinedCharacters() {
+        OpenAIRealtimeTTSContract.verifyUnspacedAndCombinedCharacterSplitting(
+            name: "OpenAIRealtimeSpeech",
+            split: { text, limit in OpenAIRealtimeSpeech.splitIntoSegments(text, limit: limit) })
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func realtimeEngineSplitsLongTextAtSentenceEndsOnOneConnection() async throws {
         try await OpenAIRealtimeTTSContract.verifyLongTextSplitsAtSentenceEndsOnOneConnection(

@@ -83,6 +83,12 @@ struct SpeechRealtimeTests {
             backend: Self.rustCoreBackend)
     }
 
+    @Test func cloudRealtimeSplitterHandlesUnspacedScriptsAndCombinedCharacters() {
+        OpenAIRealtimeTTSContract.verifyUnspacedAndCombinedCharacterSplitting(
+            name: "CloudRealtimeSpeech",
+            split: { text, limit in CloudRealtimeSpeech.splitIntoSegments(text, limit: limit) })
+    }
+
     @Test(.timeLimit(.minutes(1)))
     func cloudSpeechRealtimeSplitsLongTextAtSentenceEndsOnOneConnection() async throws {
         try await OpenAIRealtimeTTSContract.verifyLongTextSplitsAtSentenceEndsOnOneConnection(

@@ -384,6 +384,90 @@ enum OpenAIRealtimeTTSContract {
         #expect(totalSamples.withLock { $0 } == sent.count * segmentFrames)
     }
 
+    static func verifyUnspacedAndCombinedCharacterSplitting(
+        name: String,
+        split: (String, Int) -> [String]
+    ) {
+        let chineseSentence = "今天天气很好，我们去公园散步。明天再一起去图书馆！「好的。」"
+        let chineseText = "今天开始。" + String(repeating: chineseSentence, count: 60)
+        #expect(chineseText.count > 1_500)
+        let chineseParts = split(chineseText, 1_500)
+        #expect(chineseParts.count >= 2)
+        #expect(chineseParts.allSatisfy { $0.count <= 1_500 })
+        #expect(chineseParts.joined() == chineseText)
+        for part in chineseParts.dropLast() {
+            let last = part.last
+            #expect(
+                last == "。" || last == "！" || last == "？" || last == "」",
+                "\(name): Chinese segment did not end on sentence boundary: \(String(part.suffix(8)))")
+        }
+
+        let japaneseClause = "東京の天気は晴れで、風も穏やかで、とても過ごしやすい一日です、"
+        let japaneseClauseText = String(repeating: japaneseClause, count: 60)
+        let clauseParts = split(japaneseClauseText, 1_500)
+        #expect(clauseParts.count >= 2)
+        #expect(clauseParts.allSatisfy { $0.count <= 1_500 })
+        #expect(clauseParts.joined() == japaneseClauseText)
+        for part in clauseParts.dropLast() {
+            #expect(
+                part.hasSuffix("、"),
+                "\(name): Japanese clause segment did not end on clause comma: \(String(part.suffix(8)))")
+        }
+
+        let unspacedJapanese = "あ" + String(repeating: "図書館", count: 550)
+        let jpWordParts = split(unspacedJapanese, 1_500)
+        #expect(jpWordParts.count >= 2)
+        #expect(jpWordParts.allSatisfy { $0.count <= 1_500 })
+        #expect(jpWordParts.joined() == unspacedJapanese)
+        assertCutsNeverSplitWords(in: unspacedJapanese, segments: jpWordParts, label: "\(name) Japanese")
+
+        let unspacedThai = "ก" + String(repeating: "ประเทศไทย", count: 200)
+        let thaiParts = split(unspacedThai, 1_500)
+        #expect(thaiParts.count >= 2)
+        #expect(thaiParts.allSatisfy { $0.count <= 1_500 })
+        #expect(thaiParts.joined() == unspacedThai)
+        assertCutsNeverSplitWords(in: unspacedThai, segments: thaiParts, label: "\(name) Thai")
+
+        let decomposed = String(repeating: "e\u{0301}", count: 1_600)
+        let decomposedParts = split(decomposed, 1_500)
+        #expect(decomposedParts.count == 2)
+        #expect(decomposedParts.allSatisfy { $0.count <= 1_500 })
+        #expect(decomposedParts.joined().utf8.elementsEqual(decomposed.utf8))
+        #expect(decomposedParts[1].unicodeScalars.first != "\u{0301}")
+
+        let familyEmoji = String(repeating: "👨‍👩‍👧‍👦", count: 1_600)
+        let emojiParts = split(familyEmoji, 1_500)
+        #expect(emojiParts.count == 2)
+        #expect(emojiParts.allSatisfy { $0.count <= 1_500 })
+        #expect(emojiParts.joined().utf8.elementsEqual(familyEmoji.utf8))
+        #expect(emojiParts[1].unicodeScalars.first != "\u{200D}")
+    }
+
+    private static func assertCutsNeverSplitWords(in text: String, segments: [String], label: String) {
+        var wordRanges: [Range<Int>] = []
+        let chars = Array(text)
+        var indexToOffset: [String.Index: Int] = [:]
+        var cursor = text.startIndex
+        for offset in 0..<chars.count {
+            indexToOffset[cursor] = offset
+            cursor = text.index(after: cursor)
+        }
+        indexToOffset[text.endIndex] = chars.count
+
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: .byWords) { _, range, _, _ in
+            if let lower = indexToOffset[range.lowerBound], let upper = indexToOffset[range.upperBound] {
+                wordRanges.append(lower..<upper)
+            }
+        }
+
+        var cut = 0
+        for part in segments.dropLast() {
+            cut += part.count
+            let splitsWord = wordRanges.contains { $0.lowerBound < cut && cut < $0.upperBound }
+            #expect(splitsWord == false, "\(label): cut at offset \(cut) split inside a word")
+        }
+    }
+
     static func verifyHandshakeRejectionErrors(
         backend: RealtimeSpeechBackend,
         referenceStatusFailure: @Sendable (Int, String?, String) -> EngineFailure
