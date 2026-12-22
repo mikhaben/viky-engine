@@ -353,7 +353,7 @@ fn a_cloud_call_crosses_the_boundary_without_a_key() {
     let status = unsafe { ve_speech_plan(&raw const selection, &raw mut call) };
     assert_eq!(status, VE_STATUS_OK);
     assert_eq!(call.credential, VE_SPEECH_CREDENTIAL_XI_API_KEY);
-    assert!(read(call.url).ends_with("/text-to-speech/asked"));
+    assert!(read(call.url).ends_with("/text-to-speech/asked/stream"));
     assert_eq!(
         read(call.body),
         r#"{"text":"hello","model_id":"eleven_v3"}"#
