@@ -6,11 +6,13 @@ use crate::text::{character_count, trimmed};
 const REQUEST_TIMEOUT_SECONDS: f64 = 30.0;
 
 const OPENAI_ENDPOINT: &str = "https://api.openai.com/v1/audio/speech";
+const OPENAI_REALTIME_ENDPOINT: &str = "wss://api.openai.com/v1/realtime";
 const OPENROUTER_ENDPOINT: &str = "https://openrouter.ai/api/v1/audio/speech";
 const XAI_ENDPOINT: &str = "https://api.x.ai/v1/tts";
 const ELEVENLABS_ENDPOINT: &str = "https://api.elevenlabs.io/v1/text-to-speech";
 
 const OPENAI_CHARACTER_LIMIT: usize = 4_096;
+const OPENAI_REALTIME_CHARACTER_LIMIT: usize = 32_000;
 const XAI_CHARACTER_LIMIT: usize = 15_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +98,25 @@ pub fn plan(
     let style = trimmed(selection.style.as_deref());
     let model = selection.model.as_str();
     match provider {
+        CloudProvider::OpenAi if is_openai_realtime_model(model) => {
+            check_input(
+                text,
+                OPENAI_REALTIME_CHARACTER_LIMIT,
+                provider,
+                "for the Realtime API",
+            )?;
+            let trimmed_model = model.trim();
+            let url = format!(
+                "{OPENAI_REALTIME_ENDPOINT}?model={}",
+                percent_encoded(trimmed_model)
+            );
+            let instructions = style.map(|style| ("instructions", Json::text(style)));
+            Ok(call(
+                &url,
+                CredentialHeader::AuthorizationBearer,
+                &speech_body(trimmed_model, text, voice, instructions),
+            ))
+        }
         CloudProvider::OpenAi => {
             check_input(
                 text,
@@ -216,6 +237,13 @@ fn default_voice(provider: CloudProvider, model: &str) -> Option<&'static str> {
 
 fn is_from_vendor(model: &str, vendor: &str) -> bool {
     model.to_ascii_lowercase().starts_with(vendor)
+}
+
+fn is_openai_realtime_model(model: &str) -> bool {
+    model
+        .trim()
+        .to_ascii_lowercase()
+        .starts_with("gpt-realtime")
 }
 
 fn elevenlabs_character_limit(model: &str) -> usize {

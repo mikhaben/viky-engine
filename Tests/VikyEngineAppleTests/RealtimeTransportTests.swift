@@ -12,10 +12,16 @@ import Testing
         private var _resumeCount = 0
         private var _cancelCount = 0
         private var receiveFailure: Error?
+        let httpResponse: HTTPURLResponse?
 
-        init(messages: [URLSessionWebSocketTask.Message] = [], receiveFailure: Error? = nil) {
+        init(
+            messages: [URLSessionWebSocketTask.Message] = [],
+            receiveFailure: Error? = nil,
+            httpResponse: HTTPURLResponse? = nil
+        ) {
             queued = messages
             self.receiveFailure = receiveFailure
+            self.httpResponse = httpResponse
         }
 
         func resume() { lock.withLock { _resumeCount += 1 } }
@@ -168,6 +174,26 @@ import Testing
 
         #expect(error == .operationFailed)
         #expect(String(describing: error).contains("fixture-secret") == false)
+    }
+
+    @Test func publicConnectionSurfacesHandshakeHTTPStatusWithoutLeakingSecrets() async throws {
+        let url = URL(string: "wss://example.test/realtime")!
+        let rejected = HTTPURLResponse(
+            url: url, statusCode: 429, httpVersion: "HTTP/1.1", headerFields: ["Retry-After": "12"])
+        let task = TaskSpy(
+            receiveFailure: NSError(
+                domain: "transport", code: 3,
+                userInfo: [NSLocalizedDescriptionKey: "Authorization: Bearer secret-key"]),
+            httpResponse: rejected)
+        var request = URLRequest(url: url)
+        request.setValue("Bearer secret-key", forHTTPHeaderField: "Authorization")
+        let connection = RealtimeConnection(
+            transport: URLSessionRealtimeTransport(request: request, session: SessionSpy(task: task)))
+
+        let error = await #expect(throws: RealtimeTransportError.self) { _ = try await connection.receive() }
+
+        #expect(error == .handshakeRejected(status: 429, retryAfter: "12"))
+        #expect(String(describing: error).contains("secret-key") == false)
     }
 
     @Test func scriptedTransportCapturesOrderedFramesAndCounters() async throws {

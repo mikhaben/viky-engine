@@ -42,10 +42,15 @@ public struct RealtimeConnection: Sendable {
 /// The small Foundation seam the production wrapper needs. Keeping URLSession behind these
 /// operations makes resume and close lifecycle testable without a socket or URLProtocol.
 package protocol RealtimeWebSocketTasking: AnyObject, Sendable {
+    var httpResponse: HTTPURLResponse? { get }
     func resume()
     func send(_ message: URLSessionWebSocketTask.Message) async throws
     func receive() async throws -> URLSessionWebSocketTask.Message
     func cancel(with closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?)
+}
+
+extension RealtimeWebSocketTasking {
+    package var httpResponse: HTTPURLResponse? { nil }
 }
 
 package protocol RealtimeWebSocketSessioning: Sendable {
@@ -76,7 +81,7 @@ package actor URLSessionRealtimeTransport: RealtimeTransport {
         do {
             try await task.send(Self.message(for: frame))
         } catch {
-            throw Self.redacted(error)
+            throw redacted(error)
         }
     }
 
@@ -88,7 +93,7 @@ package actor URLSessionRealtimeTransport: RealtimeTransport {
         do {
             return try Self.frame(from: await task.receive())
         } catch {
-            throw Self.redacted(error)
+            throw redacted(error)
         }
     }
 
@@ -114,10 +119,13 @@ package actor URLSessionRealtimeTransport: RealtimeTransport {
         }
     }
 
-    private static func redacted(_ error: any Error) -> Error {
+    private func redacted(_ error: any Error) -> Error {
         if let error = error as? RealtimeTransportError { return error }
-        // Foundation errors can include a URLRequest description. The connection reports the
-        // provider/state, never this description, so transport failures cannot echo Authorization.
+        if let http = task.httpResponse, http.statusCode != 101 {
+            return RealtimeTransportError.handshakeRejected(
+                status: http.statusCode,
+                retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
+        }
         return RealtimeTransportError.operationFailed
     }
 }
@@ -128,6 +136,7 @@ public enum RealtimeTransportError: Error, Sendable, Equatable {
     case unknownMessage
     case operationFailed
     case scriptExhausted
+    case handshakeRejected(status: Int, retryAfter: String?)
 }
 
 /// URLSession's concrete objects are Objective-C reference types. They are only touched through
@@ -159,6 +168,8 @@ private final class URLSessionRealtimeTask: RealtimeWebSocketTasking, @unchecked
     private let task: URLSessionWebSocketTask
 
     init(task: URLSessionWebSocketTask) { self.task = task }
+
+    var httpResponse: HTTPURLResponse? { task.response as? HTTPURLResponse }
 
     func resume() { task.resume() }
 

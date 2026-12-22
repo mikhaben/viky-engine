@@ -153,6 +153,28 @@ fn a_voice_cannot_change_the_request_destination() {
 }
 
 #[test]
+fn openai_realtime_models_plan_a_realtime_websocket_url_and_higher_limit() {
+    let mut realtime = selection(CloudProvider::OpenAi, "gpt-realtime-2.1-mini");
+    realtime.voice = "marin".to_owned();
+    realtime.style = Some("warm".to_owned());
+    let call = plan(&realtime, "hello", None).expect("realtime model is planned");
+    assert_eq!(
+        call.url,
+        "wss://api.openai.com/v1/realtime?model=gpt-realtime-2.1-mini"
+    );
+    assert_eq!(call.credential, CredentialHeader::AuthorizationBearer);
+    assert!(call.body.contains(r#""voice":"marin""#));
+    assert!(call.body.contains(r#""instructions":"warm""#));
+
+    let long_text = "a".repeat(8_000);
+    assert!(plan(&realtime, &long_text, None).is_ok());
+    assert_eq!(
+        refused(&realtime, &"a".repeat(32_001), None),
+        code::INPUT_TOO_LONG
+    );
+}
+
+#[test]
 fn limits_are_inclusive_and_belong_to_the_model() {
     for (provider, model, limit) in [
         (CloudProvider::OpenAi, "tts-1", 4_096),
