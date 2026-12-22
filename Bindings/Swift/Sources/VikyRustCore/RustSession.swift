@@ -285,6 +285,7 @@ public actor RustSession {
         _ effects: [BridgeEffect], for input: BridgeInput, charge: SampleCharge?
     ) async -> BridgeInput? {
         var deferred: [BridgeEffect] = []
+        var overlappedSTT: UInt64?
         for effect in effects {
             switch effect {
             case .stopCapture:
@@ -295,22 +296,28 @@ public actor RustSession {
             case .cancelTimer(let timer):
                 timers.removeValue(forKey: timer)?.cancel()
             case .beginBatchSTT(let stt):
+                overlappedSTT = stt
                 let encoder = progressiveEncoder
                 progressiveEncoder = nil
                 beginTranscription(
                     stt, of: .samples(liveTake.samples, sampleRate: Self.sampleRate), charge: liveTake.charge,
                     progressiveEncoder: encoder)
             case .finalizeSTT(let stt):
+                overlappedSTT = stt
                 if transcription?.operation == stt { transcription?.queue?.finish() }
             default:
                 deferred.append(effect)
             }
         }
         while isClosingInput && !isShutdownRequested {
-            if isInterrupted { cancelTranscription() }
+            if isInterrupted {
+                if let overlappedSTT { cancelledSTTOperations.insert(overlappedSTT) }
+                cancelTranscription()
+            }
             await withCheckedContinuation { holds.append($0) }
         }
         if isInterrupted {
+            if let overlappedSTT { cancelledSTTOperations.insert(overlappedSTT) }
             cancelTranscription()
             return nil
         }
@@ -580,9 +587,11 @@ public actor RustSession {
     private func endTranscription(_ stt: UInt64, with input: BridgeInput) async {
         if transcription?.operation == stt {
             transcription?.queue?.discard()
-            transcription = nil
         }
         await apply(input)
+        if transcription?.operation == stt {
+            transcription = nil
+        }
     }
 
     private func failTranscription(for overflow: SampleOverflow) {

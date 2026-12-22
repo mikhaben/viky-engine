@@ -528,6 +528,84 @@ struct SessionReliabilityTests {
         #expect(await trace(of: events, through: "idle") == ["started 1", "capturing", "level", "cancelled 1", "idle"])
         await session.shutdown()
     }
+
+    @Test(.timeLimit(.minutes(1)), arguments: OverlappedCloseOutcome.allCases, [true, false])
+    func overlappedCloseOutcomesMatchPreOverlapContractWithAndWithoutCancel(
+        outcome: OverlappedCloseOutcome, cancelBeforeClose: Bool
+    ) async throws {
+        let arbiter = try InputArbiter()
+        let closeGate = Gate()
+        let sttStarted = Gate()
+        let sttFinished = Gate()
+        let (feed, packets) = InputPacketSource.Packets.makeStream()
+        let source = InputPacketSource(
+            devices: { [desk] }, observeDevices: { _ in return {} },
+            route: { _ in InputPacketSource.Route(deviceUID: desk.id) { _ in feed } },
+            select: { _ in },
+            stop: {
+                packets.finish()
+                await closeGate.wait()
+            },
+            now: { 0 })
+        let input = try LeasedAudioInput(arbiter: arbiter, source: source, capacitySamples: 16_000)
+        let stt = ImmediateOutcomeSTT(outcome: outcome, started: sttStarted, finished: sttFinished)
+        var policy = recordingPolicy()
+        if outcome == .timeout { policy.sttTimeoutSeconds = 0.05 }
+        let session = try RustSession(
+            modules: EngineModules(audio: input, stt: stt), policy: policy, budget: SessionBudget(),
+            sleep: { _ in })
+        let events = await session.events()
+
+        await session.send(.startTurn(origin: .human, transcribe: true))
+        packets.yield(
+            TimestampedInputPacket(
+                samples: first, startSample: 0, captureNanoseconds: 0, graphEpoch: 1, deviceUID: desk.id))
+
+        async let stopping: Void = session.send(.stopTurn)
+        await sttStarted.wait()
+        if outcome != .timeout {
+            await sttFinished.wait()
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+
+        if cancelBeforeClose {
+            async let cancelling: Void = session.send(.cancelTurn(reason: .user))
+            try? await Task.sleep(for: .milliseconds(10))
+            await closeGate.open()
+            await stopping
+            await cancelling
+            #expect(
+                await trace(of: events, through: "idle") == [
+                    "started 1", "capturing", "level", "cancelled 1", "idle",
+                ])
+        } else {
+            await closeGate.open()
+            await stopping
+            #expect(
+                await trace(of: events, through: "idle") == [
+                    "started 1", "capturing", "level", "transcribing", outcome.expectedEvent, "idle",
+                ])
+        }
+        await session.shutdown()
+    }
+}
+
+enum OverlappedCloseOutcome: CaseIterable, Sendable {
+    case immediateFailure
+    case finalText
+    case emptyText
+    case noFinal
+    case timeout
+
+    var expectedEvent: String {
+        switch self {
+        case .immediateFailure: "failed 1 stt-failed"
+        case .finalText: "completed 1 hello"
+        case .emptyText: "completed 1 "
+        case .noFinal: "failed 1 stt-no-final"
+        case .timeout: "failed 1 stt-timeout"
+        }
+    }
 }
 
 enum CaptureEnd: CaseIterable, Sendable {
@@ -737,6 +815,52 @@ private final class BatchGateSTT: STTEngine {
                 continuation.yield(STTResult(text: "\(count)", state: .final))
                 continuation.finish()
                 await finished?.open()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+}
+
+private final class ImmediateOutcomeSTT: STTEngine {
+    let id = ModuleID(rawValue: "immediate-outcome-stt")
+    let capabilities = STTCapabilities(streaming: false, wantsSampleRate: 16_000)
+    private let outcome: OverlappedCloseOutcome
+    private let started: Gate
+    private let finished: Gate
+
+    init(outcome: OverlappedCloseOutcome, started: Gate, finished: Gate) {
+        self.outcome = outcome
+        self.started = started
+        self.finished = finished
+    }
+
+    func isAvailable() async -> Bool { true }
+    func prepare() async throws(EngineFailure) {}
+
+    func transcribe(_ audio: STTAudioSource) -> AsyncThrowingStream<STTResult, Error> {
+        let (outcome, started, finished) = (outcome, started, finished)
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                await started.open()
+                switch outcome {
+                case .immediateFailure:
+                    continuation.finish(throwing: URLError(.notConnectedToInternet))
+                    await finished.open()
+                case .finalText:
+                    continuation.yield(STTResult(text: "hello", state: .final))
+                    continuation.finish()
+                    await finished.open()
+                case .emptyText:
+                    continuation.yield(STTResult(text: "", state: .final))
+                    continuation.finish()
+                    await finished.open()
+                case .noFinal:
+                    continuation.finish()
+                    await finished.open()
+                case .timeout:
+                    try? await Task.sleep(for: .seconds(60))
+                    continuation.finish(throwing: CancellationError())
+                }
             }
             continuation.onTermination = { _ in task.cancel() }
         }
