@@ -5,10 +5,16 @@ import VikyEngineCore
 package struct StreamedHTTPResponse: Sendable {
     package let contentType: String?
     package let chunks: AsyncThrowingStream<Data, any Error>
+    package let markFirstSound: @Sendable () -> Void
 
-    package init(contentType: String?, chunks: AsyncThrowingStream<Data, any Error>) {
+    package init(
+        contentType: String?,
+        chunks: AsyncThrowingStream<Data, any Error>,
+        markFirstSound: @escaping @Sendable () -> Void = {}
+    ) {
         self.contentType = contentType
         self.chunks = chunks
+        self.markFirstSound = markFirstSound
     }
 }
 
@@ -54,7 +60,7 @@ extension STTHTTP {
         _ request: URLRequest, timeout: Duration, module: ModuleKind, followsRedirects: Bool,
         endpoint: String, replayable: Bool?
     ) async throws -> StreamedHTTPResponse {
-        let (configuredRequest, configuration) = configuredAttempt(request, timeout: timeout)
+        let (configuredRequest, configuration) = configuredAttempt(request, timeout: timeout + .seconds(5))
         let driver = StreamSessionDriver(
             requestBytes: request.httpBody?.count ?? 0, timeout: timeout, module: module,
             followsRedirects: followsRedirects, endpoint: endpoint, replayable: replayable)
@@ -88,6 +94,7 @@ private final class StreamSessionDriver: NSObject, URLSessionDataDelegate, @unch
         var task: URLSessionDataTask?
         var response: HTTPURLResponse?
         var timeoutTask: Task<Void, Never>?
+        var hasFirstSound = false
         var deadlineExceeded = false
         var cancelled = false
     }
@@ -203,34 +210,45 @@ private final class StreamSessionDriver: NSObject, URLSessionDataDelegate, @unch
                 return false
             }
         }
-        if allow { armTimeout() }
         completionHandler(allow ? .allow : .cancel)
+    }
+
+    func markFirstSound() {
+        let shouldArm = state.withLock { state -> Bool in
+            guard case .done = state.phase else {
+                state.hasFirstSound = true
+                return true
+            }
+            return false
+        }
+        if shouldArm { armTimeout() }
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard data.isEmpty == false else { return }
-        armTimeout()
         enum Action {
             case deliverFirst(CheckedContinuation<StreamedHTTPResponse, any Error>, String?)
             case yield(AsyncThrowingStream<Data, any Error>.Continuation)
             case ignore
         }
-        let action: Action = state.withLock { state in
+        let (action, rearm): (Action, Bool) = state.withLock { state in
+            let rearm = state.hasFirstSound
             switch state.phase {
             case .awaitingFirstByte(let ready):
                 let contentType = state.response?.value(forHTTPHeaderField: "Content-Type")
-                return .deliverFirst(ready, contentType)
+                return (.deliverFirst(ready, contentType), rearm)
             case .bufferingError(let ready, let http, var body):
                 let remaining = max(0, Self.errorBodyLimit - body.count)
                 if remaining > 0 { body.append(data.prefix(remaining)) }
                 state.phase = .bufferingError(ready, http, body)
-                return .ignore
+                return (.ignore, false)
             case .streaming(let continuation):
-                return .yield(continuation)
+                return (.yield(continuation), rearm)
             case .done:
-                return .ignore
+                return (.ignore, false)
             }
         }
+        if rearm { armTimeout() }
         switch action {
         case .deliverFirst(let ready, let contentType):
             let (chunks, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
@@ -245,7 +263,10 @@ private final class StreamSessionDriver: NSObject, URLSessionDataDelegate, @unch
                 return
             }
             continuation.yield(data)
-            ready.resume(returning: StreamedHTTPResponse(contentType: contentType, chunks: chunks))
+            ready.resume(
+                returning: StreamedHTTPResponse(
+                    contentType: contentType, chunks: chunks,
+                    markFirstSound: { [weak self] in self?.markFirstSound() }))
         case .yield(let continuation):
             continuation.yield(data)
         case .ignore:

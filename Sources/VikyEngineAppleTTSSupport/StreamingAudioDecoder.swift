@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import Synchronization
 import VikyEngineCore
 
 package struct StartBufferEmitter: Sendable {
@@ -53,8 +54,16 @@ package enum StreamingAudioDecoder {
         source: String,
         startBufferSeconds: Double = StartBufferEmitter.defaultStartBufferSeconds,
         chunkSeconds: Double = StartBufferEmitter.defaultChunkSeconds,
+        onFirstSound: (@Sendable () -> Void)? = nil,
         yield: @escaping @Sendable (TTSChunk) -> Void
     ) async throws {
+        let firstSoundSent = Atomic<Bool>(false)
+        let emit: @Sendable (TTSChunk) -> Void = { chunk in
+            if firstSoundSent.exchange(true, ordering: .relaxed) == false {
+                onFirstSound?()
+            }
+            yield(chunk)
+        }
         let session = try StreamDecoderSession(
             fileTypeHint: fileTypeHint(for: fileExtension),
             fileExtension: fileExtension,
@@ -62,7 +71,7 @@ package enum StreamingAudioDecoder {
             maxDecodedAudioSeconds: maxDecodedAudioSeconds,
             startBufferSeconds: startBufferSeconds,
             chunkSeconds: chunkSeconds,
-            yield: yield)
+            yield: emit)
         defer { session.close() }
 
         for try await data in chunks {

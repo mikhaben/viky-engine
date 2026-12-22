@@ -148,7 +148,8 @@ public struct OpenRouterTTSEngine: TTSEngine, APIKeyVerifying {
             apiKey: apiKey, model: model, voice: voice, style: style, text: text)
         let response = try await stream(urlRequest, STTHTTP.flatTimeout)
         try await StreamingAudioDecoder.decode(
-            response.chunks, fileExtension: "mp3", source: "OpenRouter", yield: yield)
+            response.chunks, fileExtension: "mp3", source: "OpenRouter",
+            onFirstSound: response.markFirstSound, yield: yield)
     }
 
     // MARK: - Request composition

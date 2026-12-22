@@ -474,6 +474,121 @@ struct StreamingSpeechDecoderTests {
         var closedIterator = closed.stream.makeAsyncIterator()
         #expect(await closedIterator.next() != nil)
     }
+
+    @Test func timeoutIsATotalLimitUntilFirstSoundEvenWhenHeadersOrTrickleBytesArrive() async throws {
+        let mp3 = Self.multiSecondMP3(repeats: 16)
+        let timeout = Duration.milliseconds(350)
+
+        let delayedAfterHeaders = try ScriptedStreamingHTTPServer { _, writer in
+            try? await Task.sleep(for: .milliseconds(200))
+            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
+            try? await Task.sleep(for: .milliseconds(250))
+            writer.sendChunk(mp3)
+            writer.finishChunked()
+        }
+        defer { delayedAfterHeaders.stop() }
+        var headersRequest = URLRequest(url: try await delayedAfterHeaders.start())
+        headersRequest.httpMethod = "POST"
+
+        do {
+            let response = try await STTHTTP.stream(
+                headersRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
+            try await StreamingAudioDecoder.decode(
+                response.chunks, fileExtension: "mp3", source: "OpenAI", onFirstSound: response.markFirstSound
+            ) { _ in }
+            Issue.record("delayed-after-headers stream exceeded total timeout before first sound without failing")
+        } catch let failure as EngineFailure {
+            #expect(failure.code == "tts-timeout")
+        }
+
+        let tricklingBeforeFirstSound = try ScriptedStreamingHTTPServer { _, writer in
+            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
+            var offset = 0
+            for _ in 0..<8 {
+                let end = min(offset + 64, mp3.count)
+                writer.sendChunk(Data(mp3[offset..<end]))
+                offset = end
+                try? await Task.sleep(for: .milliseconds(80))
+            }
+            writer.sendChunk(Data(mp3[offset...]))
+            writer.finishChunked()
+        }
+        defer { tricklingBeforeFirstSound.stop() }
+        var trickleRequest = URLRequest(url: try await tricklingBeforeFirstSound.start())
+        trickleRequest.httpMethod = "POST"
+
+        do {
+            let response = try await STTHTTP.stream(
+                trickleRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
+            try await StreamingAudioDecoder.decode(
+                response.chunks, fileExtension: "mp3", source: "OpenAI", onFirstSound: response.markFirstSound
+            ) { _ in }
+            Issue.record("trickling stream exceeded total timeout before first sound without failing")
+        } catch let failure as EngineFailure {
+            #expect(failure.code == "tts-timeout")
+        }
+    }
+
+    @Test func timeoutBecomesAStallLimitAfterFirstSoundAllowsLongStreamAndFailsOnSilentStall() async throws {
+        let mp3 = Self.multiSecondMP3(repeats: 20)
+        let expected = try await AudioBytesDecoder.decode(mp3, fileExtension: "mp3", source: "OpenAI")
+        let timeout = Duration.milliseconds(350)
+
+        let slowButActive = try ScriptedStreamingHTTPServer { _, writer in
+            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
+            let initial = min(6_000, mp3.count)
+            writer.sendChunk(Data(mp3.prefix(initial)))
+            var offset = initial
+            let remaining = mp3.count - initial
+            let step = max(512, remaining / 5)
+            while offset < mp3.count {
+                try? await Task.sleep(for: .milliseconds(110))
+                let end = min(offset + step, mp3.count)
+                writer.sendChunk(Data(mp3[offset..<end]))
+                offset = end
+            }
+            writer.finishChunked()
+        }
+        defer { slowButActive.stop() }
+        var slowRequest = URLRequest(url: try await slowButActive.start())
+        slowRequest.httpMethod = "POST"
+
+        let collected = Mutex<[TTSChunk]>([])
+        let slowResponse = try await STTHTTP.stream(
+            slowRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
+        try await StreamingAudioDecoder.decode(
+            slowResponse.chunks, fileExtension: "mp3", source: "OpenAI", onFirstSound: slowResponse.markFirstSound
+        ) { chunk in
+            collected.withLock { $0.append(chunk) }
+        }
+        #expect(collected.withLock { $0 }.flatMap(\.samples).count == expected.samples.count)
+
+        let stallingAfterFirstSound = try ScriptedStreamingHTTPServer { _, writer in
+            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
+            writer.sendChunk(Data(mp3.prefix(min(6_000, mp3.count))))
+            try? await Task.sleep(for: .milliseconds(700))
+            writer.finishChunked()
+        }
+        defer { stallingAfterFirstSound.stop() }
+        var stallRequest = URLRequest(url: try await stallingAfterFirstSound.start())
+        stallRequest.httpMethod = "POST"
+
+        let playedBeforeStall = Mutex(0)
+        do {
+            let stallResponse = try await STTHTTP.stream(
+                stallRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
+            try await StreamingAudioDecoder.decode(
+                stallResponse.chunks, fileExtension: "mp3", source: "OpenAI",
+                onFirstSound: stallResponse.markFirstSound
+            ) { chunk in
+                playedBeforeStall.withLock { $0 += chunk.samples.count }
+            }
+            Issue.record("stalled stream after first sound did not fail")
+        } catch let failure as EngineFailure {
+            #expect(failure.code == "tts-timeout")
+            #expect(playedBeforeStall.withLock { $0 } > 0)
+        }
+    }
 }
 
 private func isOnMainThread() -> Bool {

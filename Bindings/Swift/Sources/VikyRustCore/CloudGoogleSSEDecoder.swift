@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VikyEngineAppleTTSSupport
 import VikyEngineCore
 
@@ -12,14 +13,22 @@ enum CloudGoogleSSEDecoder {
         contentType: String?,
         startBufferSeconds: Double = CloudStartBufferEmitter.defaultStartBufferSeconds,
         chunkSeconds: Double = CloudStartBufferEmitter.defaultChunkSeconds,
+        onFirstSound: (@Sendable () -> Void)? = nil,
         decodeJSONFallback: @Sendable (Data) async throws -> TTSChunk,
         yield: @escaping @Sendable (TTSChunk) -> Void
     ) async throws {
+        let firstSoundSent = Atomic<Bool>(false)
+        let emit: @Sendable (TTSChunk) -> Void = { chunk in
+            if firstSoundSent.exchange(true, ordering: .relaxed) == false {
+                onFirstSound?()
+            }
+            yield(chunk)
+        }
         var mode = initialMode(contentType: contentType)
         var sniffBuffer = Data()
         var jsonBuffer = Data()
         var parser = SSEParser(
-            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: yield)
+            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: emit)
         var receivedBytes = 0
 
         for try await chunk in chunks {
@@ -54,9 +63,9 @@ enum CloudGoogleSSEDecoder {
         }
         switch mode {
         case .undecided:
-            yield(try await decodeJSONFallback(sniffBuffer))
+            emit(try await decodeJSONFallback(sniffBuffer))
         case .json:
-            yield(try await decodeJSONFallback(jsonBuffer))
+            emit(try await decodeJSONFallback(jsonBuffer))
         case .sse:
             try await parser.finish(decodeJSONFallback: decodeJSONFallback)
         }

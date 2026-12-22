@@ -108,12 +108,14 @@ public struct CloudSpeech: Sendable {
         switch provider {
         case .openAI, .elevenLabs, .openRouter:
             let response = try await stream(urlRequest, call.timeout)
-            try await CloudMP3StreamDecoder.decode(response.chunks, source: provider.name, yield: yield)
+            try await CloudMP3StreamDecoder.decode(
+                response.chunks, source: provider.name, onFirstSound: response.markFirstSound, yield: yield)
         case .google:
             let response = try await stream(urlRequest, call.timeout)
             try await CloudGoogleSSEDecoder.decode(
                 response.chunks,
                 contentType: response.contentType,
+                onFirstSound: response.markFirstSound,
                 decodeJSONFallback: { data in try await decodeWhole(data) },
                 yield: yield)
         case .xAI:

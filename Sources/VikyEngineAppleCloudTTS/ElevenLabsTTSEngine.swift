@@ -148,7 +148,8 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
         let urlRequest = try Self.speechRequest(apiKey: apiKey, model: model, voice: voice, text: text)
         let response = try await stream(urlRequest, STTHTTP.flatTimeout)
         try await StreamingAudioDecoder.decode(
-            response.chunks, fileExtension: "mp3", source: "ElevenLabs", yield: yield)
+            response.chunks, fileExtension: "mp3", source: "ElevenLabs",
+            onFirstSound: response.markFirstSound, yield: yield)
     }
 
     // MARK: - Request composition

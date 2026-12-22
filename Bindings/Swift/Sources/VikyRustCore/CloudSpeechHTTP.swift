@@ -6,6 +6,17 @@ import VikyEngineCore
 struct CloudHTTPStream: Sendable {
     let contentType: String?
     let chunks: AsyncThrowingStream<Data, any Error>
+    let markFirstSound: @Sendable () -> Void
+
+    init(
+        contentType: String?,
+        chunks: AsyncThrowingStream<Data, any Error>,
+        markFirstSound: @escaping @Sendable () -> Void = {}
+    ) {
+        self.contentType = contentType
+        self.chunks = chunks
+        self.markFirstSound = markFirstSound
+    }
 }
 
 enum CloudSpeechHTTP {
@@ -14,7 +25,7 @@ enum CloudSpeechHTTP {
     static func streamOnce(_ request: URLRequest, timeout: Duration) async throws -> CloudHTTPStream {
         let endpoint = Redaction.url(request.url?.absoluteString ?? "the endpoint")
         let (seconds, attoseconds) = timeout.components
-        let interval = Double(seconds) + Double(attoseconds) / 1_000_000_000_000_000_000
+        let interval = Double(seconds) + Double(attoseconds) / 1_000_000_000_000_000_000 + 5
         var configuredRequest = request
         configuredRequest.timeoutInterval = interval
         let configuration = URLSessionConfiguration.ephemeral
@@ -152,6 +163,7 @@ enum CloudSpeechHTTP {
             var task: URLSessionDataTask?
             var response: HTTPURLResponse?
             var timeoutTask: Task<Void, Never>?
+            var hasFirstSound = false
             var deadlineExceeded = false
             var cancelled = false
         }
@@ -258,33 +270,44 @@ enum CloudSpeechHTTP {
                     return false
                 }
             }
-            if allow { armTimeout() }
             completionHandler(allow ? .allow : .cancel)
+        }
+
+        func markFirstSound() {
+            let shouldArm = state.withLock { state -> Bool in
+                guard case .done = state.phase else {
+                    state.hasFirstSound = true
+                    return true
+                }
+                return false
+            }
+            if shouldArm { armTimeout() }
         }
 
         func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
             guard data.isEmpty == false else { return }
-            armTimeout()
             enum Action {
                 case deliverFirst(CheckedContinuation<CloudHTTPStream, any Error>, String?)
                 case yield(AsyncThrowingStream<Data, any Error>.Continuation)
                 case ignore
             }
-            let action: Action = state.withLock { state in
+            let (action, rearm): (Action, Bool) = state.withLock { state in
+                let rearm = state.hasFirstSound
                 switch state.phase {
                 case .awaitingFirstByte(let ready):
-                    return .deliverFirst(ready, state.response?.value(forHTTPHeaderField: "Content-Type"))
+                    return (.deliverFirst(ready, state.response?.value(forHTTPHeaderField: "Content-Type")), rearm)
                 case .bufferingError(let ready, let http, var body):
                     let remaining = max(0, Self.errorBodyLimit - body.count)
                     if remaining > 0 { body.append(data.prefix(remaining)) }
                     state.phase = .bufferingError(ready, http, body)
-                    return .ignore
+                    return (.ignore, false)
                 case .streaming(let continuation):
-                    return .yield(continuation)
+                    return (.yield(continuation), rearm)
                 case .done:
-                    return .ignore
+                    return (.ignore, false)
                 }
             }
+            if rearm { armTimeout() }
             switch action {
             case .deliverFirst(let ready, let contentType):
                 let (chunks, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
@@ -299,7 +322,10 @@ enum CloudSpeechHTTP {
                     return
                 }
                 continuation.yield(data)
-                ready.resume(returning: CloudHTTPStream(contentType: contentType, chunks: chunks))
+                ready.resume(
+                    returning: CloudHTTPStream(
+                        contentType: contentType, chunks: chunks,
+                        markFirstSound: { [weak self] in self?.markFirstSound() }))
             case .yield(let continuation):
                 continuation.yield(data)
             case .ignore:

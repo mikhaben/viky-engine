@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VikyEngineCore
 
 package enum GoogleSSEAudioDecoder {
@@ -11,14 +12,22 @@ package enum GoogleSSEAudioDecoder {
         contentType: String?,
         startBufferSeconds: Double = StartBufferEmitter.defaultStartBufferSeconds,
         chunkSeconds: Double = StartBufferEmitter.defaultChunkSeconds,
+        onFirstSound: (@Sendable () -> Void)? = nil,
         decodeJSONFallback: @Sendable (Data) async throws -> TTSChunk,
         yield: @escaping @Sendable (TTSChunk) -> Void
     ) async throws {
+        let firstSoundSent = Atomic<Bool>(false)
+        let emit: @Sendable (TTSChunk) -> Void = { chunk in
+            if firstSoundSent.exchange(true, ordering: .relaxed) == false {
+                onFirstSound?()
+            }
+            yield(chunk)
+        }
         var mode: StreamMode = Self.initialMode(contentType: contentType)
         var sniffBuffer = Data()
         var jsonBuffer = Data()
         var parser = SSEParser(
-            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: yield)
+            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: emit)
         var receivedBytes = 0
 
         for try await chunk in chunks {
@@ -61,10 +70,10 @@ package enum GoogleSSEAudioDecoder {
         switch mode {
         case .undecided:
             let chunk = try await decodeJSONFallback(sniffBuffer)
-            yield(chunk)
+            emit(chunk)
         case .json:
             let chunk = try await decodeJSONFallback(jsonBuffer)
-            yield(chunk)
+            emit(chunk)
         case .sse:
             try await parser.finish(decodeJSONFallback: decodeJSONFallback)
         }

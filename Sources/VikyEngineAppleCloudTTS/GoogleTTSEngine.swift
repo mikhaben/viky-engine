@@ -160,6 +160,7 @@ public struct GoogleTTSEngine: TTSEngine, APIKeyVerifying {
         try await GoogleSSEAudioDecoder.decode(
             response.chunks,
             contentType: response.contentType,
+            onFirstSound: response.markFirstSound,
             decodeJSONFallback: { data in try await Self.decodeAudio(data) },
             yield: yield)
     }

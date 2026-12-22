@@ -1,5 +1,6 @@
 import AudioToolbox
 import Foundation
+import Synchronization
 import VikyEngineCore
 
 struct CloudStartBufferEmitter: Sendable {
@@ -52,11 +53,19 @@ enum CloudMP3StreamDecoder {
         source: String,
         startBufferSeconds: Double = CloudStartBufferEmitter.defaultStartBufferSeconds,
         chunkSeconds: Double = CloudStartBufferEmitter.defaultChunkSeconds,
+        onFirstSound: (@Sendable () -> Void)? = nil,
         yield: @escaping @Sendable (TTSChunk) -> Void
     ) async throws {
+        let firstSoundSent = Atomic<Bool>(false)
+        let emit: @Sendable (TTSChunk) -> Void = { chunk in
+            if firstSoundSent.exchange(true, ordering: .relaxed) == false {
+                onFirstSound?()
+            }
+            yield(chunk)
+        }
         let session = try Session(
             source: source, maxDecodedAudioSeconds: maxDecodedAudioSeconds,
-            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: yield)
+            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: emit)
         defer { session.close() }
         for try await data in chunks {
             try Task.checkCancellation()
