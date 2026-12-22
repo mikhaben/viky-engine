@@ -323,10 +323,27 @@ enum CloudRealtimeSpeech {
                 status: status, body: Data(), retryAfter: retryAfter,
                 endpoint: endpoint, requestBytes: 0)
         }
+        if case RealtimeTransportError.closedByPeer(_, let reason) = error,
+            let reason, isWrongKeyCloseReason(reason)
+        {
+            return EngineFailure(
+                module: .tts, kind: .recoverable, code: "http-401",
+                message: "\(endpoint) rejected the API key (HTTP 401)",
+                underlying: reason, retryable: false)
+        }
         return EngineFailure(
             module: .tts, kind: .recoverable, code: "network",
             message: "the request to \(endpoint) failed before a response arrived",
             underlying: String(describing: error), retryable: false)
+    }
+
+    private static func isWrongKeyCloseReason(_ reason: String) -> Bool {
+        let lower = reason.lowercased()
+        return lower.contains("invalid_api_key")
+            || lower.contains("authentication_error")
+            || lower.contains("incorrect api key")
+            || lower.contains("invalid api key")
+            || lower.contains("unauthorized")
     }
 
     private actor SessionDriver {

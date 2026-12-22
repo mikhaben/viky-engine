@@ -43,6 +43,8 @@ public struct RealtimeConnection: Sendable {
 /// operations makes resume and close lifecycle testable without a socket or URLProtocol.
 package protocol RealtimeWebSocketTasking: AnyObject, Sendable {
     var httpResponse: HTTPURLResponse? { get }
+    var closeCode: URLSessionWebSocketTask.CloseCode { get }
+    var closeReason: Data? { get }
     func resume()
     func send(_ message: URLSessionWebSocketTask.Message) async throws
     func receive() async throws -> URLSessionWebSocketTask.Message
@@ -51,6 +53,8 @@ package protocol RealtimeWebSocketTasking: AnyObject, Sendable {
 
 extension RealtimeWebSocketTasking {
     package var httpResponse: HTTPURLResponse? { nil }
+    package var closeCode: URLSessionWebSocketTask.CloseCode { .invalid }
+    package var closeReason: Data? { nil }
 }
 
 package protocol RealtimeWebSocketSessioning: Sendable {
@@ -126,6 +130,16 @@ package actor URLSessionRealtimeTransport: RealtimeTransport {
                 status: http.statusCode,
                 retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
         }
+        if task.closeCode != .invalid,
+            let rawReason = task.closeReason, rawReason.isEmpty == false
+        {
+            let text = Redaction.message(
+                String(decoding: rawReason.prefix(512), as: UTF8.self)
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+            if text.isEmpty == false {
+                return RealtimeTransportError.closedByPeer(code: task.closeCode.rawValue, reason: text)
+            }
+        }
         return RealtimeTransportError.operationFailed
     }
 }
@@ -137,6 +151,7 @@ public enum RealtimeTransportError: Error, Sendable, Equatable {
     case operationFailed
     case scriptExhausted
     case handshakeRejected(status: Int, retryAfter: String?)
+    case closedByPeer(code: Int, reason: String?)
 }
 
 /// URLSession's concrete objects are Objective-C reference types. They are only touched through
@@ -170,6 +185,8 @@ private final class URLSessionRealtimeTask: RealtimeWebSocketTasking, @unchecked
     init(task: URLSessionWebSocketTask) { self.task = task }
 
     var httpResponse: HTTPURLResponse? { task.response as? HTTPURLResponse }
+    var closeCode: URLSessionWebSocketTask.CloseCode { task.closeCode }
+    var closeReason: Data? { task.closeReason }
 
     func resume() { task.resume() }
 

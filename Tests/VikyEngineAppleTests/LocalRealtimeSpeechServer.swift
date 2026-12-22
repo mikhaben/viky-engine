@@ -71,6 +71,22 @@ final class LocalRealtimeSpeechServer: @unchecked Sendable {
             sendText(String(decoding: data, as: UTF8.self))
         }
 
+        func close(code: UInt16, reason: String?) {
+            let shouldClose = closed.withLock { flag -> Bool in
+                guard flag == false else { return false }
+                flag = true
+                return true
+            }
+            guard shouldClose else { return }
+            let metadata = NWProtocolWebSocket.Metadata(opcode: .close)
+            metadata.closeCode = .privateCode(code)
+            let context = NWConnection.ContentContext(identifier: "ws-close", metadata: [metadata])
+            let payload = reason.map { Data($0.utf8) }
+            connection.send(
+                content: payload, contentContext: context, isComplete: true,
+                completion: .contentProcessed { [connection] _ in connection.cancel() })
+        }
+
         func drop() {
             let shouldClose = closed.withLock { flag -> Bool in
                 guard flag == false else { return false }

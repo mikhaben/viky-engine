@@ -487,6 +487,22 @@ enum OpenAIRealtimeTTSContract {
             ],
             expectedCode: "http-429",
             expectedRetryable: false)
+
+        try await assertCloseReason(
+            backend: backend,
+            closeCode: 3_000,
+            reason: "invalid_request_error.invalid_api_key",
+            expectedCode: "http-401",
+            expectedRetryable: false,
+            expectedMessageContains: "rejected the API key (HTTP 401)")
+
+        try await assertCloseReason(
+            backend: backend,
+            closeCode: 3_000,
+            reason: "session_expired",
+            expectedCode: "network",
+            expectedRetryable: false,
+            expectedMessageContains: "failed before a response arrived")
     }
 
     static func verifyOfflineAndDroppedConnections(backend: RealtimeSpeechBackend) async throws {
@@ -678,6 +694,39 @@ enum OpenAIRealtimeTTSContract {
                 #expect(failure.message.contains(forbidden) == false)
                 #expect((failure.underlying ?? "").contains(forbidden) == false)
             }
+        }
+    }
+
+    private static func assertCloseReason(
+        backend: RealtimeSpeechBackend,
+        closeCode: UInt16,
+        reason: String,
+        expectedCode: String,
+        expectedRetryable: Bool,
+        expectedMessageContains: String
+    ) async throws {
+        let server = try LocalRealtimeSpeechServer { _, frames, socket in
+            for await raw in frames {
+                let type = parseJSON(raw)["type"] as? String ?? ""
+                if type == "session.update" {
+                    socket.close(code: closeCode, reason: reason)
+                    return
+                }
+            }
+        }
+        defer { server.stop() }
+        let wsURL = try await server.start()
+
+        do {
+            try await backend.run(
+                apiKey: "sk-realtime-test", model: "gpt-realtime-2.1-mini", voice: "alloy", style: nil,
+                text: "hello", timeout: .seconds(5),
+                connect: redirectedConnector(to: wsURL), yield: { _ in })
+            Issue.record("\(backend.name): close reason \(reason) did not fail")
+        } catch let failure as EngineFailure {
+            #expect(failure.code == expectedCode)
+            #expect(failure.retryable == expectedRetryable)
+            #expect(failure.message.contains(expectedMessageContains))
         }
     }
 
