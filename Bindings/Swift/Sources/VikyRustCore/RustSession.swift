@@ -73,6 +73,7 @@ public actor RustSession {
 
     private var liveTake = Take()
     private var retainedTake: (turn: TurnID, take: Take)?
+    private var progressiveEncoder: (any ProgressiveUploadEncoder)?
 
     private var isReleased = false
     private var isInputLive: Bool
@@ -294,8 +295,11 @@ public actor RustSession {
             case .cancelTimer(let timer):
                 timers.removeValue(forKey: timer)?.cancel()
             case .beginBatchSTT(let stt):
+                let encoder = progressiveEncoder
+                progressiveEncoder = nil
                 beginTranscription(
-                    stt, of: .samples(liveTake.samples, sampleRate: Self.sampleRate), charge: liveTake.charge)
+                    stt, of: .samples(liveTake.samples, sampleRate: Self.sampleRate), charge: liveTake.charge,
+                    progressiveEncoder: encoder)
             case .finalizeSTT(let stt):
                 if transcription?.operation == stt { transcription?.queue?.finish() }
             default:
@@ -328,23 +332,29 @@ public actor RustSession {
                 liveTake = Take()
                 retainedTake = nil
                 cancelledSTTOperations.removeAll()
+                resetProgressiveEncoder(for: input)
             case .admitAudio(let toTake, let toSTT):
                 guard let charge else {
                     preconditionFailure("the session admits only audio that its sample budget has counted")
                 }
                 admit(input.capturedSamples, charge: charge, toTake: toTake, toSTT: toSTT)
             case .retainTake(let turn):
+                cancelProgressiveEncoder()
                 retainedTake = (turn: turn, take: liveTake)
                 liveTake = Take()
             case .discardTake:
+                cancelProgressiveEncoder()
                 liveTake = Take()
             case .startCapture(let capture):
                 followUp = await startCapture(capture)
             case .stopCapture:
                 await stopCapture()
             case .beginBatchSTT(let stt):
+                let encoder = progressiveEncoder
+                progressiveEncoder = nil
                 beginTranscription(
-                    stt, of: .samples(liveTake.samples, sampleRate: Self.sampleRate), charge: liveTake.charge)
+                    stt, of: .samples(liveTake.samples, sampleRate: Self.sampleRate), charge: liveTake.charge,
+                    progressiveEncoder: encoder)
             case .beginStreamingSTT(let stt):
                 let queue = SessionSampleQueue()
                 beginTranscription(stt, of: .stream(queue.stream, sampleRate: Self.sampleRate), queue: queue)
@@ -455,13 +465,29 @@ public actor RustSession {
     }
 
     private func admit(_ samples: [Float], charge: SampleCharge, toTake: Bool, toSTT: Bool) {
-        if toTake { liveTake.append(samples, charge: charge) }
+        if toTake {
+            liveTake.append(samples, charge: charge)
+            if !toSTT { progressiveEncoder?.append(samples) }
+        }
         guard toSTT, let queue = transcription?.queue else { return }
         do throws(SampleOverflow) {
             queue.push(samples, charge: try toTake ? sampleBudget.charge(samples.count) : charge)
         } catch {
             failTranscription(for: error)
         }
+    }
+
+    private func resetProgressiveEncoder(for input: BridgeInput) {
+        cancelProgressiveEncoder()
+        guard case .startTurn(_, let transcribe) = input, transcribe,
+            let progressive = modules.stt as? any ProgressiveUploadEncoding
+        else { return }
+        progressiveEncoder = progressive.beginProgressiveEncoding(sampleRate: Self.sampleRate)
+    }
+
+    private func cancelProgressiveEncoder() {
+        progressiveEncoder?.cancel()
+        progressiveEncoder = nil
     }
 
     private func finishReading(_ operation: UInt64, of audio: any AudioInput) {
@@ -517,16 +543,27 @@ public actor RustSession {
     }
 
     private func beginTranscription(
-        _ stt: UInt64, of audio: STTAudioSource, queue: SessionSampleQueue? = nil, charge: SampleCharge? = nil
+        _ stt: UInt64, of audio: STTAudioSource, queue: SessionSampleQueue? = nil, charge: SampleCharge? = nil,
+        progressiveEncoder: (any ProgressiveUploadEncoder)? = nil
     ) {
         guard let engine = modules.stt else {
             preconditionFailure("the session starts transcription only when an STT engine is assembled")
         }
-        guard !isReleased, !isInterrupted else { return }
+        guard !isReleased, !isInterrupted else {
+            progressiveEncoder?.cancel()
+            return
+        }
+        let stream: AsyncThrowingStream<STTResult, Error>
+        if let progressive = engine as? any ProgressiveUploadEncoding, let progressiveEncoder {
+            stream = progressive.transcribe(audio, progressiveEncoder: progressiveEncoder)
+        } else {
+            progressiveEncoder?.cancel()
+            stream = engine.transcribe(audio)
+        }
         let task = Task { [weak self] in
             defer { withExtendedLifetime(charge) {} }
             do {
-                for try await result in engine.transcribe(audio) {
+                for try await result in stream {
                     guard let self, !Task.isCancelled else { return }
                     await self.apply(.sttResult(stt, result))
                 }
@@ -621,6 +658,7 @@ public actor RustSession {
         isReleased = true
         for timer in timers.values { timer.cancel() }
         timers = [:]
+        cancelProgressiveEncoder()
         cancelTranscription()
         deviceTask?.cancel()
         deviceTask = nil

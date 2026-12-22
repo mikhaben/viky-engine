@@ -2,6 +2,7 @@ import Foundation
 import VikyEngineAppleSTTSupport
 import VikyEngineAppleSupport
 import VikyEngineCore
+import VikyRustCore
 
 public struct RustCloudSTTEngine: STTEngine {
     public enum Route: Sendable {
@@ -77,11 +78,13 @@ public struct RustCloudSTTEngine: STTEngine {
     public func prepare() async throws(EngineFailure) {}
 
     public func transcribe(_ audio: STTAudioSource) -> AsyncThrowingStream<STTResult, Error> {
-        let hints = hints.hints
-        return recognitionStream { _ in try await run(audio, hints: hints) }
+        transcribe(audio, progressiveEncoder: nil)
     }
 
-    private func run(_ audio: STTAudioSource, hints: STTHints) async throws -> STTResult {
+    private func run(
+        _ audio: STTAudioSource, hints: STTHints, progressiveEncoder: ProgressiveAACEncoder?
+    ) async throws -> STTResult {
+        defer { progressiveEncoder?.cancel() }
         let (samples, sampleRate) = try audio.completeTake(for: "RustCloudSTTEngine")
         let take = try RecognitionTake(
             RecognitionConfig(
@@ -91,13 +94,25 @@ public struct RustCloudSTTEngine: STTEngine {
         return try await withThrowingTaskGroup(of: Arrival.self) { group in
             defer { group.cancelAll() }
             var uploads: [UInt32: EncodedPart] = [:]
+            var pendingProgressive = progressiveEncoder
             var effects = take.opening
             while true {
                 for effect in effects {
                     switch effect {
                     case .encode(let attempt, let range, let format):
+                        let canUseProgressive =
+                            format == .aac && range.lowerBound == 0 && range.upperBound == samples.count
+                        let encoder = canUseProgressive ? pendingProgressive : nil
+                        if canUseProgressive {
+                            pendingProgressive = nil
+                        } else {
+                            pendingProgressive?.cancel()
+                            pendingProgressive = nil
+                        }
                         group.addTask {
-                            encode(Array(samples[range]), sampleRate: sampleRate, format: format, for: attempt)
+                            await encode(
+                                samples, range: range, sampleRate: sampleRate, format: format, for: attempt,
+                                progressive: encoder)
                         }
                     case .send(let attempt, let upload):
                         guard let part = uploads[attempt.part] else {
@@ -128,17 +143,25 @@ public struct RustCloudSTTEngine: STTEngine {
     }
 
     private func encode(
-        _ samples: [Float], sampleRate: Double, format: RecognitionAudioFormat, for attempt: RecognitionAttempt
-    ) -> Arrival {
+        _ samples: [Float], range: Range<Int>, sampleRate: Double, format: RecognitionAudioFormat,
+        for attempt: RecognitionAttempt, progressive: ProgressiveAACEncoder?
+    ) async -> Arrival {
         do {
+            if format == .aac, let progressive, let data = await progressive.finish(expectedSamples: samples.count) {
+                return Arrival(
+                    input: .encoded(attempt, byteCount: data.count),
+                    encoded: EncodedPart(number: attempt.part, data: data, samples: samples))
+            }
+            let partSamples =
+                range.lowerBound == 0 && range.upperBound == samples.count ? samples : Array(samples[range])
             let data =
                 switch format {
-                case .aac: try NativeRecognitionAudio.aac(from: samples, sampleRate: sampleRate)
-                case .wav, .pcm16: try RecognitionBytes.encoded(samples, sampleRate: sampleRate, format: format)
+                case .aac: try NativeRecognitionAudio.aac(from: partSamples, sampleRate: sampleRate)
+                case .wav, .pcm16: try RecognitionBytes.encoded(partSamples, sampleRate: sampleRate, format: format)
                 }
             return Arrival(
                 input: .encoded(attempt, byteCount: data.count),
-                encoded: EncodedPart(number: attempt.part, data: data, samples: samples))
+                encoded: EncodedPart(number: attempt.part, data: data, samples: partSamples))
         } catch {
             return Arrival(input: .encodeFailed(attempt, "\(error)"))
         }
@@ -177,6 +200,36 @@ public struct RustCloudSTTEngine: STTEngine {
         request.httpBody = RecognitionBytes.formBody(
             boundary: boundary, fields: upload.fields, format: upload.format, audio: audio)
         return request
+    }
+
+    private var progressiveSinglePartSeconds: Double? {
+        guard compress, !requiresKey || !apiKey.isEmpty else { return nil }
+        switch work {
+        case .openAICompatible(let descriptor, _):
+            return descriptor.segmentSeconds
+        case .xai:
+            return 600
+        default:
+            return nil
+        }
+    }
+}
+
+extension RustCloudSTTEngine: ProgressiveUploadEncoding {
+    package func beginProgressiveEncoding(sampleRate: Double) -> (any ProgressiveUploadEncoder)? {
+        guard let seconds = progressiveSinglePartSeconds, sampleRate.isFinite, sampleRate > 0 else { return nil }
+        let limit = Int((seconds * sampleRate).rounded(.down))
+        guard limit > 0 else { return nil }
+        return ProgressiveAACEncoder(sampleRate: sampleRate, maxSinglePartSamples: limit)
+    }
+
+    package func transcribe(
+        _ audio: STTAudioSource, progressiveEncoder: (any ProgressiveUploadEncoder)?
+    ) -> AsyncThrowingStream<STTResult, Error> {
+        let hints = hints.hints
+        let encoder = progressiveEncoder as? ProgressiveAACEncoder
+        if progressiveEncoder != nil, encoder == nil { progressiveEncoder?.cancel() }
+        return recognitionStream { _ in try await run(audio, hints: hints, progressiveEncoder: encoder) }
     }
 }
 

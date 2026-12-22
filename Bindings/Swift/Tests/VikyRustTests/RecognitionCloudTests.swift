@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 import VikyEngineAppleSTT
@@ -197,5 +198,165 @@ struct RecognitionCloudTests {
 
         for await _ in cancelled {}
         _ = await take.value
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func progressiveAACDecodesToTheSameLengthAndContentAsBatchAAC() async throws {
+        let samples = tone(160_000)
+        let directory = FileManager.default.temporaryDirectory.appending(path: "viky-aac-eq-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let batchScript = UploadScript([.text("batch")])
+        let batchEngine = RustCloudSTTEngine(
+            route: .openAICompatible(
+                .groq, baseURL: try #require(URL(string: "https://stt.example.test/v1")), model: "m"),
+            apiKey: Self.key, compress: true, send: batchScript.send, retryWait: batchScript.retryWait)
+        _ = try await results(of: batchEngine.transcribe(.samples(samples, sampleRate: 16_000)))
+        let batch = try extractUploadedFile(from: try #require(batchScript.requests.first))
+
+        let encoder = ProgressiveAACEncoder(
+            sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000, directory: directory)
+        for start in stride(from: 0, to: samples.count, by: 1_600) {
+            encoder.append(Array(samples[start..<min(start + 1_600, samples.count)]))
+        }
+        let progressive = try #require(await encoder.finish(expectedSamples: samples.count))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+
+        let batchPCM = try decodeM4A(batch, in: directory)
+        let progressivePCM = try decodeM4A(progressive, in: directory)
+        #expect(progressivePCM.count == batchPCM.count)
+        let maxDiff = zip(batchPCM, progressivePCM).reduce(Float(0)) { max($0, abs($1.0 - $1.1)) }
+        #expect(maxDiff < 1e-5)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelledProgressiveAACLeavesNoTemporaryFileBehind() async throws {
+        let samples = tone(160_000)
+        let directory = FileManager.default.temporaryDirectory.appending(path: "viky-aac-cancel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let encoder = ProgressiveAACEncoder(
+            sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000, directory: directory)
+        for start in stride(from: 0, to: samples.count, by: 1_600) {
+            encoder.append(Array(samples[start..<min(start + 1_600, samples.count)]))
+        }
+        encoder.cancel()
+        _ = await encoder.finish(expectedSamples: samples.count)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func aFailingProgressiveEncoderFallsBackToBatchAAC() async throws {
+        let samples = tone(160_000)
+        let script = UploadScript([.text("fallback ok")])
+        let engine = RustCloudSTTEngine(
+            route: .openAICompatible(
+                .groq, baseURL: try #require(URL(string: "https://stt.example.test/v1")), model: "m"),
+            apiKey: Self.key, compress: true, send: script.send, retryWait: script.retryWait)
+        let encoder = ProgressiveAACEncoder(
+            sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000, injectFailure: true)
+        for start in stride(from: 0, to: samples.count, by: 1_600) {
+            encoder.append(Array(samples[start..<min(start + 1_600, samples.count)]))
+        }
+
+        let heard = try await results(
+            of: engine.transcribe(.samples(samples, sampleRate: 16_000), progressiveEncoder: encoder))
+
+        #expect(heard.map(\.text) == ["fallback ok"])
+        let body = try #require(script.requests.first?.httpBody)
+        #expect(body.range(of: Data("filename=\"audio.m4a\"".utf8)) != nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func progressiveUploadThroughRustSessionPreservesRetainedTakeAudio() async throws {
+        let samples = tone(160_000)
+        let script = UploadScript([.text("session ok")])
+        let engine = RustCloudSTTEngine(
+            route: .openAICompatible(
+                .groq, baseURL: try #require(URL(string: "https://stt.example.test/v1")), model: "m"),
+            apiKey: Self.key, compress: true, send: script.send, retryWait: script.retryWait)
+        let input = PushOnlyInput()
+        var policy = SessionPolicy()
+        policy.retainTakeAudio = true
+        policy.maxTakeSeconds = 0
+        policy.sttTimeoutSeconds = 0
+        let session = try RustSession(modules: EngineModules(audio: input, stt: engine), policy: policy)
+        let events = await session.events()
+
+        await session.send(.startTurn(origin: .human, transcribe: true))
+        for start in stride(from: 0, to: samples.count, by: 1_600) {
+            await session.pushAudio(Array(samples[start..<min(start + 1_600, samples.count)]))
+        }
+        await session.send(.stopTurn)
+
+        var completedText: String?
+        var completedTurn: TurnID?
+        for await event in events {
+            if case .turnCompleted(let turn, let transcript, _) = event {
+                completedTurn = turn
+                completedText = transcript.text
+                break
+            }
+        }
+        #expect(completedText == "session ok")
+        let turn = try #require(completedTurn)
+        #expect(await session.takeAudio(for: turn) == samples)
+        let body = try #require(script.requests.first?.httpBody)
+        #expect(body.range(of: Data("filename=\"audio.m4a\"".utf8)) != nil)
+        await session.shutdown()
+    }
+}
+
+private func extractUploadedFile(from request: URLRequest) throws -> Data {
+    let body = try #require(request.httpBody)
+    let contentType = try #require(request.value(forHTTPHeaderField: "Content-Type"))
+    let boundary = try #require(contentType.components(separatedBy: "boundary=").last)
+    let headerEnd = try #require(body.range(of: Data("Content-Type: audio/m4a\r\n\r\n".utf8)))
+    let trailer = try #require(
+        body.range(of: Data("\r\n--\(boundary)--\r\n".utf8), in: headerEnd.upperBound..<body.endIndex))
+    return Data(body[headerEnd.upperBound..<trailer.lowerBound])
+}
+
+private func decodeM4A(_ data: Data, in directory: URL) throws -> [Float] {
+    let url = directory.appending(path: "\(UUID().uuidString)-decode.m4a")
+    defer { try? FileManager.default.removeItem(at: url) }
+    try data.write(to: url)
+    let file = try AVAudioFile(forReading: url)
+    let format = file.processingFormat
+    let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_192))
+    var samples: [Float] = []
+    while file.framePosition < file.length {
+        try file.read(into: buffer)
+        if buffer.frameLength == 0 { break }
+        let channel = try #require(buffer.floatChannelData?[0])
+        samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)))
+    }
+    return samples
+}
+
+private actor PushOnlyInput: AudioInput {
+    private var sink: AsyncStream<AudioChunk>.Continuation?
+    private var nextSample: Int64 = 0
+
+    func devices() async throws(EngineFailure) -> [AudioDevice] { [] }
+    func setPreferredDevice(_ selection: AudioDeviceSelection) async {}
+
+    func start() async throws(EngineFailure) -> AsyncStream<AudioChunk> {
+        let (stream, sink) = AsyncStream<AudioChunk>.makeStream()
+        self.sink = sink
+        return stream
+    }
+
+    func stop() async {
+        sink?.finish()
+        sink = nil
+    }
+
+    func push(_ samples: [Float]) async -> Bool {
+        sink?.yield(AudioChunk(samples: samples, startSample: nextSample))
+        nextSample += Int64(samples.count)
+        return true
     }
 }
