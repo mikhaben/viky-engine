@@ -5,11 +5,36 @@ import Testing
 import VikyEngineCore
 
 @testable import VikyEngineAppleAudio
+@testable import VikyEngineAppleCloudTTS
 @testable import VikyEngineAppleSupport
 @testable import VikyEngineAppleTTSSupport
 
 @Suite("Streaming speech decoder and HTTP transport", .timeLimit(.minutes(1)))
 struct StreamingSpeechDecoderTests {
+    private static func multiSecondMP3(repeats: Int = 20) -> Data {
+        let base = AudioBytesDecoderTests.mp3Fixture
+        guard let firstFrame = mp3FrameOffsets(in: base).dropFirst().first else { return base }
+        let body = Data(base[firstFrame...])
+        var out = Data(capacity: body.count * repeats)
+        for _ in 0..<repeats { out.append(body) }
+        return out
+    }
+
+    private static func mp3FrameOffsets(in data: Data) -> [Int] {
+        var offsets: [Int] = []
+        let bytes = [UInt8](data)
+        var i = 0
+        while i + 1 < bytes.count {
+            if bytes[i] == 0xFF, (bytes[i + 1] & 0xE0) == 0xE0 {
+                offsets.append(i)
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return offsets
+    }
+
     @Test(arguments: [1, 3, 7, 137, 4_096])
     func streamingMP3MatchesWholeFileDecodeAcrossArbitraryByteSplits(chunkSize: Int) async throws {
         let mp3 = AudioBytesDecoderTests.mp3Fixture
@@ -29,6 +54,38 @@ struct StreamingSpeechDecoderTests {
         let streamedSamples = chunks.flatMap(\.samples)
         #expect(streamedSamples.count == expected.samples.count)
         let maxDiff = zip(streamedSamples, expected.samples).map { abs($0 - $1) }.max() ?? 0
+        #expect(maxDiff < 1e-5)
+    }
+
+    @Test func veryShortAndMultiSecondMP3MatchWholeFileDecodeAndStreamIncrementally() async throws {
+        let tiny = AudioBytesDecoderTests.mp3Fixture
+        let expectedTiny = try await AudioBytesDecoder.decode(tiny, fileExtension: "mp3", source: "OpenAI")
+        let tinyCollected = Mutex<[TTSChunk]>([])
+        try await StreamingAudioDecoder.decode(
+            byteStream(tiny, chunkSize: 128), fileExtension: "mp3", source: "OpenAI",
+            startBufferSeconds: 1.0, chunkSeconds: 0.2
+        ) { chunk in tinyCollected.withLock { $0.append(chunk) } }
+        let tinyChunks = tinyCollected.withLock { $0 }
+        #expect(tinyChunks.count == 1)
+        #expect(tinyChunks[0].samples.count == expectedTiny.samples.count)
+
+        let longMP3 = Self.multiSecondMP3(repeats: 20)
+        let expectedLong = try await AudioBytesDecoder.decode(longMP3, fileExtension: "mp3", source: "OpenAI")
+        let decodedOnMain = Mutex(false)
+        let input = byteStream(longMP3, chunkSize: 257)
+        let longCollected = Mutex<[TTSChunk]>([])
+        try await StreamingAudioDecoder.decode(
+            input, fileExtension: "mp3", source: "OpenAI"
+        ) { chunk in
+            if isOnMainThread() { decodedOnMain.withLock { $0 = true } }
+            longCollected.withLock { $0.append(chunk) }
+        }
+        #expect(decodedOnMain.withLock { $0 } == false)
+        let longChunks = longCollected.withLock { $0 }
+        #expect(longChunks.count > 5)
+        let actualLong = longChunks.flatMap(\.samples)
+        #expect(actualLong.count == expectedLong.samples.count)
+        let maxDiff = zip(actualLong, expectedLong.samples).map { abs($0 - $1) }.max() ?? 0
         #expect(maxDiff < 1e-5)
     }
 
@@ -120,6 +177,65 @@ struct StreamingSpeechDecoderTests {
         #expect(assembler.consumeResumeRamp() == false)
     }
 
+    @Test func openAIAdapterStreamsFirstChunkBeforeSlowBurstyServerFinishesAndDecodesOffMainThread() async throws {
+        let longMP3 = Self.multiSecondMP3(repeats: 20)
+        let expected = try await AudioBytesDecoder.decode(longMP3, fileExtension: "mp3", source: "OpenAI")
+        let serverFinished = Mutex(false)
+        let gate = AsyncStream<Void>.makeStream()
+
+        let server = try ScriptedStreamingHTTPServer { _, writer in
+            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
+            let midpoint = longMP3.count / 2
+            var offset = 0
+            while offset < midpoint {
+                let end = min(offset + 509, midpoint)
+                writer.sendChunk(Data(longMP3[offset..<end]))
+                offset = end
+            }
+            var iterator = gate.stream.makeAsyncIterator()
+            _ = await iterator.next()
+            while offset < longMP3.count {
+                let end = min(offset + 521, longMP3.count)
+                writer.sendChunk(Data(longMP3[offset..<end]))
+                offset = end
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+            serverFinished.withLock { $0 = true }
+            writer.finishChunked()
+        }
+        defer {
+            gate.continuation.finish()
+            server.stop()
+        }
+        let serverURL = try await server.start()
+
+        let engine = OpenAISpeechTTSEngine(
+            apiKey: "sk-test", model: "gpt-4o-mini-tts", voice: "alloy", style: nil,
+            stream: { request, timeout in
+                var redirected = request
+                redirected.url = serverURL
+                return try await STTHTTP.stream(redirected, timeout: timeout, module: .tts)
+            })
+
+        var allSamples: [Float] = []
+        var chunkCount = 0
+        var firstArrivedBeforeServerFinished = false
+        for try await chunk in engine.synthesize(TTSRequest(id: "slow-bursty", text: "hello world")) {
+            if chunkCount == 0 {
+                firstArrivedBeforeServerFinished = serverFinished.withLock { $0 } == false
+                gate.continuation.yield()
+            }
+            chunkCount += 1
+            allSamples.append(contentsOf: chunk.samples)
+        }
+
+        #expect(firstArrivedBeforeServerFinished)
+        #expect(chunkCount >= 2)
+        #expect(allSamples.count == expected.samples.count)
+        let maxDiff = zip(allSamples, expected.samples).map { abs($0 - $1) }.max() ?? 0
+        #expect(maxDiff < 1e-5)
+    }
+
     @Test func httpStreamDeliversChunksIncrementallyAndNeverRetriesAfterFirstByte() async throws {
         let server = try ScriptedStreamingHTTPServer { attempt, writer in
             if attempt == 1 {
@@ -174,14 +290,26 @@ struct StreamingSpeechDecoderTests {
         #expect(server.requestCount == 2)
     }
 
-    @Test func cancellingHTTPStreamClosesTheConnectionPromptly() async throws {
+    @Test(arguments: ["before-headers", "after-headers-before-audio", "mid-stream"])
+    func cancellingHTTPStreamClosesTheConnectionAtEveryStage(stage: String) async throws {
+        let connected = AsyncStream<Void>.makeStream()
         let closed = AsyncStream<Void>.makeStream()
         let server = try ScriptedStreamingHTTPServer(
             onClientClosed: {
                 closed.continuation.yield()
             },
             handler: { _, writer in
+                if stage == "before-headers" {
+                    connected.continuation.yield()
+                    try? await Task.sleep(for: .seconds(30))
+                    return
+                }
                 writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
+                if stage == "after-headers-before-audio" {
+                    connected.continuation.yield()
+                    try? await Task.sleep(for: .seconds(30))
+                    return
+                }
                 writer.sendChunk(Data("part-1".utf8))
                 try? await Task.sleep(for: .seconds(30))
             })
@@ -189,20 +317,32 @@ struct StreamingSpeechDecoderTests {
         var request = URLRequest(url: try await server.start())
         request.httpMethod = "POST"
 
-        let response = try await STTHTTP.stream(
-            request, timeout: .seconds(10), module: .tts, retriesStaleConnection: false)
-        var iterator = response.chunks.makeAsyncIterator()
-        let first = try await iterator.next()
-        #expect(first == Data("part-1".utf8))
-
-        let reader = Task {
-            while try await iterator.next() != nil {}
+        if stage == "mid-stream" {
+            let response = try await STTHTTP.stream(
+                request, timeout: .seconds(10), module: .tts, retriesStaleConnection: false)
+            var iterator = response.chunks.makeAsyncIterator()
+            let first = try await iterator.next()
+            #expect(first == Data("part-1".utf8))
+            let reader = Task { while try await iterator.next() != nil {} }
+            reader.cancel()
+        } else {
+            let openTask = Task {
+                _ = try await STTHTTP.stream(
+                    request, timeout: .seconds(10), module: .tts, retriesStaleConnection: false)
+            }
+            var connIter = connected.stream.makeAsyncIterator()
+            _ = await connIter.next()
+            openTask.cancel()
+            _ = await openTask.result
         }
-        reader.cancel()
+
         var closedIterator = closed.stream.makeAsyncIterator()
-        let sawClose = await closedIterator.next() != nil
-        #expect(sawClose)
+        #expect(await closedIterator.next() != nil)
     }
+}
+
+private func isOnMainThread() -> Bool {
+    Thread.isMainThread
 }
 
 private func byteStream(_ data: Data, chunkSize: Int) -> AsyncThrowingStream<Data, any Error> {
