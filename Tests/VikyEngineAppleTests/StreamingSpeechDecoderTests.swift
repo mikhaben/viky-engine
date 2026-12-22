@@ -57,6 +57,38 @@ struct StreamingSpeechDecoderTests {
         #expect(maxDiff < 1e-5)
     }
 
+    @Test func xingHeaderMP3MatchesWholeDecodeForEveryFirstPieceSize() async throws {
+        for clip in MP3XingFixtures.all {
+            let expected = try await AudioBytesDecoder.decode(clip.data, fileExtension: "mp3", source: "OpenAI")
+            for firstSize in 1...clip.headerPastBytes {
+                let input = AsyncThrowingStream<Data, any Error> { continuation in
+                    continuation.yield(Data(clip.data.prefix(firstSize)))
+                    var offset = firstSize
+                    while offset < clip.data.count {
+                        let end = min(offset + 1_024, clip.data.count)
+                        continuation.yield(Data(clip.data[offset..<end]))
+                        offset = end
+                    }
+                    continuation.finish()
+                }
+                let collected = Mutex<[TTSChunk]>([])
+                try await StreamingAudioDecoder.decode(
+                    input, fileExtension: "mp3", source: "OpenAI", startBufferSeconds: 0.05, chunkSeconds: 0.05
+                ) { chunk in
+                    collected.withLock { $0.append(chunk) }
+                }
+                let actual = collected.withLock { $0 }.flatMap(\.samples)
+                let maxDiff = zip(actual, expected.samples).map { abs($0 - $1) }.max() ?? 0
+                if actual.count != expected.samples.count || maxDiff >= 1e-5 {
+                    Issue.record(
+                        "\(clip.name) firstSize=\(firstSize): count \(actual.count) != \(expected.samples.count), maxDiff=\(maxDiff)"
+                    )
+                    break
+                }
+            }
+        }
+    }
+
     @Test func veryShortAndMultiSecondMP3MatchWholeFileDecodeAndStreamIncrementally() async throws {
         let tiny = AudioBytesDecoderTests.mp3Fixture
         let expectedTiny = try await AudioBytesDecoder.decode(tiny, fileExtension: "mp3", source: "OpenAI")

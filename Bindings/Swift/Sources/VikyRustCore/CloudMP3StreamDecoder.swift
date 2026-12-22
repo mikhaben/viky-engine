@@ -69,6 +69,8 @@ enum CloudMP3StreamDecoder {
     private final class Session {
         private static let needMoreInputStatus: OSStatus = 1_936_027_252
         private static let decodeBufferFrames: UInt32 = 4_096
+        private static let initialParseBytes = 4_096
+        private static let maxID3HeaderBufferBytes = 65_536
         private static let minParseBytes = 512
 
         private struct QueuedPacket {
@@ -103,6 +105,7 @@ enum CloudMP3StreamDecoder {
         private var maxFrames: Int64 = 0
         private var receivedBytes: Int = 0
         private var pendingInput = Data()
+        private var hasParsedInitial = false
         private var emitter: CloudStartBufferEmitter
         private var recordedFailure: EngineFailure?
         private var outputScratch: [Float] = []
@@ -146,8 +149,26 @@ enum CloudMP3StreamDecoder {
             guard data.isEmpty == false else { return }
             receivedBytes += data.count
             pendingInput.append(data)
-            guard pendingInput.count >= Self.minParseBytes else { return }
+            let threshold =
+                hasParsedInitial
+                ? Self.minParseBytes
+                : Self.id3HeaderLength(in: pendingInput) + Self.initialParseBytes
+            guard pendingInput.count >= threshold else { return }
             try parsePendingInput()
+        }
+
+        private static func id3HeaderLength(in data: Data) -> Int {
+            guard data.count >= 10 else { return 0 }
+            let start = data.startIndex
+            guard data[start] == 0x49, data[start + 1] == 0x44, data[start + 2] == 0x33 else { return 0 }
+            let b6 = data[start + 6]
+            let b7 = data[start + 7]
+            let b8 = data[start + 8]
+            let b9 = data[start + 9]
+            guard (b6 | b7 | b8 | b9) & 0x80 == 0 else { return 0 }
+            let tagSize = (Int(b6) << 21) | (Int(b7) << 14) | (Int(b8) << 7) | Int(b9)
+            let footer = (data[start + 5] & 0x10) != 0 ? 10 : 0
+            return min(maxID3HeaderBufferBytes, 10 + tagSize + footer)
         }
 
         func finish() throws(EngineFailure) {
@@ -190,6 +211,7 @@ enum CloudMP3StreamDecoder {
 
         private func parsePendingInput() throws(EngineFailure) {
             guard pendingInput.isEmpty == false, let streamID else { return }
+            hasParsedInitial = true
             let chunk = pendingInput
             pendingInput.removeAll(keepingCapacity: true)
             let status = chunk.withUnsafeBytes { raw -> OSStatus in
