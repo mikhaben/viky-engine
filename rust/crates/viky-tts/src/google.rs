@@ -34,6 +34,7 @@ pub(crate) fn body(model: &str, text: &str, voice: &str, style: Option<&str>) ->
     Json::object([
         ("model", Json::text(model)),
         ("input", input),
+        ("stream", Json::Bool(true)),
         (
             "response_format",
             Json::object([("type", Json::text("audio"))]),

@@ -9,12 +9,12 @@ public enum SpeechAdapter: Sendable {
     case cloud(CloudSpeech)
 
     func frames(
-        _ request: TTSRequest, send: @escaping CloudSpeech.Send
+        _ request: TTSRequest, send: @escaping CloudSpeech.Send, stream: @escaping CloudSpeech.StreamSend
     ) -> AsyncThrowingStream<TTSChunk, Error> {
         switch self {
         case .engine(let engine): engine.synthesize(request)
         case .native(let synthesis): synthesis.frames(request)
-        case .cloud(let speech): speech.frames(request, send: send)
+        case .cloud(let speech): speech.frames(request, send: send, stream: stream)
         }
     }
 
@@ -43,9 +43,24 @@ public struct CloudSpeech: Sendable {
     }
 
     typealias Send = @Sendable (URLRequest, Duration) async throws -> Data
+    typealias StreamSend = @Sendable (URLRequest, Duration) async throws -> CloudHTTPStream
 
     static let sendOnce: Send = { request, timeout in
         try await STTHTTP.sendOnce(request, timeout: timeout, module: .tts)
+    }
+
+    static let streamOnce: StreamSend = { request, timeout in
+        try await CloudSpeechHTTP.streamOnce(request, timeout: timeout)
+    }
+
+    static func stream(from send: @escaping Send) -> StreamSend {
+        { request, timeout in
+            let data = try await send(request, timeout)
+            let (chunks, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+            if data.isEmpty == false { continuation.yield(data) }
+            continuation.finish()
+            return CloudHTTPStream(contentType: nil, chunks: chunks)
+        }
     }
 
     public let provider: Provider
@@ -62,11 +77,15 @@ public struct CloudSpeech: Sendable {
         self.apiKey = apiKey
     }
 
-    func frames(_ request: TTSRequest, send: @escaping Send) -> AsyncThrowingStream<TTSChunk, Error> {
+    func frames(
+        _ request: TTSRequest, send: @escaping Send, stream: @escaping StreamSend
+    ) -> AsyncThrowingStream<TTSChunk, Error> {
         AsyncThrowingStream { continuation in
             let work = Task {
                 do {
-                    continuation.yield(try await synthesize(request, send: send))
+                    try await synthesize(request, send: send, stream: stream) { chunk in
+                        continuation.yield(chunk)
+                    }
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -76,7 +95,9 @@ public struct CloudSpeech: Sendable {
         }
     }
 
-    private func synthesize(_ request: TTSRequest, send: Send) async throws -> TTSChunk {
+    private func synthesize(
+        _ request: TTSRequest, send: Send, stream: StreamSend, yield: @escaping @Sendable (TTSChunk) -> Void
+    ) async throws {
         let call = try SpeechCloudBridge.plan(self, for: request)
         var urlRequest = URLRequest(url: call.url)
         urlRequest.httpMethod = "POST"
@@ -84,8 +105,25 @@ public struct CloudSpeech: Sendable {
         urlRequest.setValue(call.credential.prefix + apiKey, forHTTPHeaderField: call.credential.field)
         urlRequest.httpBody = call.body
 
-        let response = try await send(urlRequest, call.timeout)
-        try Task.checkCancellation()
+        switch provider {
+        case .openAI, .elevenLabs, .openRouter:
+            let response = try await stream(urlRequest, call.timeout)
+            try await CloudMP3StreamDecoder.decode(response.chunks, source: provider.name, yield: yield)
+        case .google:
+            let response = try await stream(urlRequest, call.timeout)
+            try await CloudGoogleSSEDecoder.decode(
+                response.chunks,
+                contentType: response.contentType,
+                decodeJSONFallback: { data in try await decodeWhole(data) },
+                yield: yield)
+        case .xAI:
+            let response = try await send(urlRequest, call.timeout)
+            try Task.checkCancellation()
+            yield(try await decodeWhole(response))
+        }
+    }
+
+    private func decodeWhole(_ response: Data) async throws -> TTSChunk {
         switch try read(response) {
         case .samples(let chunk):
             return chunk

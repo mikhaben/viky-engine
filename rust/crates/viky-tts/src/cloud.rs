@@ -145,7 +145,7 @@ pub fn plan(
                 provider,
                 &format!("for model {model}"),
             )?;
-            let url = format!("{ELEVENLABS_ENDPOINT}/{}", percent_encoded(voice));
+            let url = format!("{ELEVENLABS_ENDPOINT}/{}/stream", percent_encoded(voice));
             let body = Json::object([("text", Json::text(text)), ("model_id", Json::text(model))]);
             Ok(call(&url, CredentialHeader::XiApiKey, &body))
         }

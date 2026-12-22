@@ -60,7 +60,7 @@ fn each_provider_gets_its_own_request() {
         (
             CloudProvider::ElevenLabs,
             "eleven_v3",
-            "https://api.elevenlabs.io/v1/text-to-speech/configured",
+            "https://api.elevenlabs.io/v1/text-to-speech/configured/stream",
             CredentialHeader::XiApiKey,
             r#"{"text":"hello","model_id":"eleven_v3"}"#,
         ),
@@ -69,7 +69,7 @@ fn each_provider_gets_its_own_request() {
             "gemini-3.8-flash-tts",
             "https://generativelanguage.googleapis.com/v1beta/interactions",
             CredentialHeader::XGoogApiKey,
-            r#"{"model":"gemini-3.8-flash-tts","input":[{"type":"user_input","content":[{"type":"text","text":"hello"}]}],"response_format":{"type":"audio"},"generation_config":{"speech_config":[{"voice":"configured"}]}}"#,
+            r#"{"model":"gemini-3.8-flash-tts","input":[{"type":"user_input","content":[{"type":"text","text":"hello"}]}],"stream":true,"response_format":{"type":"audio"},"generation_config":{"speech_config":[{"voice":"configured"}]}}"#,
         ),
     ];
     for (provider, model, url, credential, body) in cases {
@@ -149,7 +149,7 @@ fn a_voice_cannot_change_the_request_destination() {
         );
     }
     let call = plan(&elevenlabs, "hello", Some("a b%é")).expect("the voice is one path segment");
-    assert!(call.url.ends_with("/text-to-speech/a%20b%25%C3%A9"));
+    assert!(call.url.ends_with("/text-to-speech/a%20b%25%C3%A9/stream"));
 }
 
 #[test]

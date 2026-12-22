@@ -31,6 +31,7 @@ public actor RustSpeechSession {
     private let output: any AudioOutput
     private let bridge: SpeechBridge
     private let send: CloudSpeech.Send
+    private let stream: CloudSpeech.StreamSend
     private let openUtterance: OpenUtterance
     private let createdAt = ContinuousClock.now
     private let closed = Settlement<Void>()
@@ -48,17 +49,19 @@ public actor RustSpeechSession {
     private var stopping: Task<Void, Never>?
 
     public init(output: any AudioOutput, policy: SessionPolicy = SessionPolicy()) throws(EngineFailure) {
-        try self.init(output: output, policy: policy, send: CloudSpeech.sendOnce)
+        try self.init(output: output, policy: policy, send: CloudSpeech.sendOnce, stream: CloudSpeech.streamOnce)
     }
 
     init(
         output: any AudioOutput, policy: SessionPolicy, send: @escaping CloudSpeech.Send,
+        stream: CloudSpeech.StreamSend? = nil,
         openUtterance: OpenUtterance? = nil, observer: AsyncStream<SpeechSessionEvent>.Continuation? = nil
     ) throws(EngineFailure) {
         bridge = try SpeechBridge(policy: policy)
         subscribers = observer.map { [$0] } ?? []
         self.output = output
         self.send = send
+        self.stream = stream ?? CloudSpeech.stream(from: send)
         self.openUtterance = openUtterance ?? observedOpening(of: output)
         sanitizesText = policy.sanitizeSpokenText
     }
@@ -229,7 +232,7 @@ public actor RustSpeechSession {
         }
         var attempt = request
         attempt.id = TTSRequestID(rawValue: "\(request.id.rawValue)/\(run)")
-        let chunks = adapter.frames(attempt, send: send)
+        let chunks = adapter.frames(attempt, send: send, stream: stream)
         let reader = Task {
             let ending: SpeechRunInput
             do {
