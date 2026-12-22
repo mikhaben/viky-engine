@@ -96,7 +96,27 @@ public struct RustCloudSTTEngine: STTEngine {
             var uploads: [UInt32: EncodedPart] = [:]
             var pendingProgressive = progressiveEncoder
             var effects = take.opening
+            var inFlight = 0
             while true {
+                if inFlight == 0, effects.count == 1, case .encode(let attempt, let range, let format) = effects[0] {
+                    let canUseProgressive =
+                        format == .aac && range.lowerBound == 0 && range.upperBound == samples.count
+                    let encoder = canUseProgressive ? pendingProgressive : nil
+                    if canUseProgressive {
+                        pendingProgressive = nil
+                    } else {
+                        pendingProgressive?.cancel()
+                        pendingProgressive = nil
+                    }
+                    let arrival = await encode(
+                        samples, range: range, sampleRate: sampleRate, format: format, for: attempt,
+                        progressive: encoder)
+                    if let part = arrival.encoded { uploads[part.number] = part }
+                    effects =
+                        Task.isCancelled
+                        ? take.step(.cancel) : take.step(arrival.input, evidence: arrival.evidence)
+                    continue
+                }
                 for effect in effects {
                     switch effect {
                     case .encode(let attempt, let range, let format):
@@ -109,6 +129,7 @@ public struct RustCloudSTTEngine: STTEngine {
                             pendingProgressive?.cancel()
                             pendingProgressive = nil
                         }
+                        inFlight += 1
                         group.addTask {
                             await encode(
                                 samples, range: range, sampleRate: sampleRate, format: format, for: attempt,
@@ -118,8 +139,13 @@ public struct RustCloudSTTEngine: STTEngine {
                         guard let part = uploads[attempt.part] else {
                             preconditionFailure("a recognition take sent part \(attempt.part) before encoding it")
                         }
-                        group.addTask { await answer(to: upload, part: part, sampleRate: sampleRate, for: attempt) }
+                        inFlight += 1
+                        group.addTask {
+                            await answer(
+                                to: upload, part: part, allSamples: samples, sampleRate: sampleRate, for: attempt)
+                        }
                     case .wait(let attempt, let seconds):
+                        inFlight += 1
                         group.addTask {
                             try await retryWait(.seconds(seconds))
                             return Arrival(input: .waitElapsed(attempt))
@@ -134,6 +160,7 @@ public struct RustCloudSTTEngine: STTEngine {
                 guard let arrival = try await group.next() else {
                     preconditionFailure("an upload recognition take stopped without a result")
                 }
+                inFlight -= 1
                 if let part = arrival.encoded { uploads[part.number] = part }
                 effects =
                     Task.isCancelled
@@ -150,7 +177,7 @@ public struct RustCloudSTTEngine: STTEngine {
             if format == .aac, let progressive, let data = await progressive.finish(expectedSamples: samples.count) {
                 return Arrival(
                     input: .encoded(attempt, byteCount: data.count),
-                    encoded: EncodedPart(number: attempt.part, data: data, samples: samples))
+                    encoded: EncodedPart(number: attempt.part, data: data, range: range))
             }
             let partSamples =
                 range.lowerBound == 0 && range.upperBound == samples.count ? samples : Array(samples[range])
@@ -161,19 +188,26 @@ public struct RustCloudSTTEngine: STTEngine {
                 }
             return Arrival(
                 input: .encoded(attempt, byteCount: data.count),
-                encoded: EncodedPart(number: attempt.part, data: data, samples: partSamples))
+                encoded: EncodedPart(number: attempt.part, data: data, range: range))
         } catch {
             return Arrival(input: .encodeFailed(attempt, "\(error)"))
         }
     }
 
     private func answer(
-        to upload: RecognitionUpload, part: EncodedPart, sampleRate: Double, for attempt: RecognitionAttempt
+        to upload: RecognitionUpload, part: EncodedPart, allSamples: [Float], sampleRate: Double,
+        for attempt: RecognitionAttempt
     ) async -> Arrival {
         do {
             let body = try await send(request(for: upload, audio: part.data), .seconds(upload.timeoutSeconds))
-            let evidence = await speechDetector?.evidence(in: part.samples, sampleRate: sampleRate)
-            return Arrival(input: .accepted(attempt, body), evidence: evidence ?? .unavailable)
+            var evidence = RecognitionEvidence.unavailable
+            if let speechDetector, speechDetector.qualified, Self.responseNeedsSpeechEvidence(body) {
+                let slice =
+                    part.range.lowerBound == 0 && part.range.upperBound == allSamples.count
+                    ? allSamples : Array(allSamples[part.range])
+                evidence = await speechDetector.evidence(in: slice, sampleRate: sampleRate)
+            }
+            return Arrival(input: .accepted(attempt, body), evidence: evidence)
         } catch let failure as EngineFailure {
             return Arrival(input: .refused(attempt, failure))
         } catch is CancellationError {
@@ -185,6 +219,13 @@ public struct RustCloudSTTEngine: STTEngine {
                 underlying: "\(type(of: error))", retryable: false)
             return Arrival(input: .refused(attempt, failure))
         }
+    }
+
+    private static func responseNeedsSpeechEvidence(_ body: Data) -> Bool {
+        guard let root = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+            let text = root["text"] as? String
+        else { return true }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func request(for upload: RecognitionUpload, audio: Data) throws(EngineFailure) -> URLRequest {
@@ -246,7 +287,7 @@ extension URLRequest {
 private struct EncodedPart: Sendable {
     let number: UInt32
     let data: Data
-    let samples: [Float]
+    let range: Range<Int>
 }
 
 private struct Arrival: Sendable {

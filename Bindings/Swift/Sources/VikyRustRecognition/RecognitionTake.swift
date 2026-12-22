@@ -149,10 +149,30 @@ enum RecognitionBytes {
     private static func adopt(_ bytes: VeRecognitionBytes, status: Int32) -> Data {
         var bytes = bytes
         guard status == VE_STATUS_OK else {
+            ve_stt_release_bytes(&bytes)
             preconditionFailure("the Rust bridge refused to build an upload with status \(status)")
         }
-        defer { ve_stt_release_bytes(&bytes) }
-        return Data(UnsafeBufferPointer(start: bytes.data, count: Int(bytes.count)))
+        guard bytes.count > 0, let pointer = bytes.data else {
+            ve_stt_release_bytes(&bytes)
+            return Data()
+        }
+        let owner = OwnedBridgeBytes(bytes)
+        return Data(
+            bytesNoCopy: UnsafeMutableRawPointer(mutating: pointer),
+            count: Int(bytes.count),
+            deallocator: .custom { _, _ in withExtendedLifetime(owner) {} })
+    }
+}
+
+private final class OwnedBridgeBytes: @unchecked Sendable {
+    private var bytes: VeRecognitionBytes
+
+    init(_ bytes: VeRecognitionBytes) {
+        self.bytes = bytes
+    }
+
+    deinit {
+        ve_stt_release_bytes(&bytes)
     }
 }
 

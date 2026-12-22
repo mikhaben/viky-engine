@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import Synchronization
 import Testing
 import VikyEngineAppleSTT
 import VikyEngineCore
@@ -306,6 +307,29 @@ struct RecognitionCloudTests {
         let body = try #require(script.requests.first?.httpBody)
         #expect(body.range(of: Data("filename=\"audio.m4a\"".utf8)) != nil)
         await session.shutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func speechDetectorIsSkippedOnNonBlankCloudAnswersAndRunsOnBlankAnswers() async throws {
+        let calls = Atomic<Int>(0)
+        let detector = RecognitionSpeechDetector(id: "scripted", qualified: true) { _, _ in
+            _ = calls.wrappingAdd(1, ordering: .relaxed)
+            return true
+        }
+        let script = UploadScript([.text("non empty answer"), .text("   ")])
+        let engine = RustCloudSTTEngine(
+            route: .openAICompatible(
+                .groq, baseURL: try #require(URL(string: "https://stt.example.test/v1")), model: "m"),
+            apiKey: Self.key, compress: false, speechDetector: detector, send: script.send,
+            retryWait: script.retryWait)
+
+        let first = try await results(of: engine.transcribe(Self.onePart))
+        #expect(first.map(\.text) == ["non empty answer"])
+        #expect(calls.load(ordering: .relaxed) == 0)
+
+        let error = await recognitionError(of: engine.transcribe(Self.onePart))
+        #expect((error as? EngineFailure)?.code == "stt-suspicious-blank")
+        #expect(calls.load(ordering: .relaxed) == 1)
     }
 }
 
