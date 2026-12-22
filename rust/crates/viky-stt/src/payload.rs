@@ -69,25 +69,28 @@ impl FormField {
 }
 
 pub fn encode_pcm16(samples: &[f32]) -> Vec<u8> {
-    samples
-        .iter()
-        .flat_map(|sample| {
-            let level = if sample.is_nan() {
-                0.0
-            } else {
-                sample.clamp(-1.0, 1.0)
-            };
-            ((level * 32_767.0) as i16).to_le_bytes()
-        })
-        .collect()
+    let mut pcm = Vec::with_capacity(samples.len().saturating_mul(PCM16_BYTES as usize));
+    append_pcm16(&mut pcm, samples);
+    pcm
+}
+
+fn append_pcm16(out: &mut Vec<u8>, samples: &[f32]) {
+    for &sample in samples {
+        let level = if sample.is_nan() {
+            0.0
+        } else {
+            sample.clamp(-1.0, 1.0)
+        };
+        out.extend_from_slice(&((level * 32_767.0) as i16).to_le_bytes());
+    }
 }
 
 pub fn encode_wav(samples: &[f32], sample_rate: f64) -> Vec<u8> {
     let rate = sample_rate.round() as u32;
-    let data = encode_pcm16(samples);
-    let data_bytes = u32::try_from(data.len()).unwrap_or(u32::MAX);
-    let riff_bytes = u32::try_from(data.len() as u64 + WAV_HEADER_BYTES - 8).unwrap_or(u32::MAX);
-    let mut wav = Vec::with_capacity(data.len() + WAV_HEADER_BYTES as usize);
+    let data_len = samples.len().saturating_mul(PCM16_BYTES as usize);
+    let data_bytes = u32::try_from(data_len).unwrap_or(u32::MAX);
+    let riff_bytes = u32::try_from(data_len as u64 + WAV_HEADER_BYTES - 8).unwrap_or(u32::MAX);
+    let mut wav = Vec::with_capacity(data_len + WAV_HEADER_BYTES as usize);
     wav.extend_from_slice(b"RIFF");
     wav.extend_from_slice(&riff_bytes.to_le_bytes());
     wav.extend_from_slice(b"WAVEfmt ");
@@ -100,7 +103,7 @@ pub fn encode_wav(samples: &[f32], sample_rate: f64) -> Vec<u8> {
     wav.extend_from_slice(&16_u16.to_le_bytes());
     wav.extend_from_slice(b"data");
     wav.extend_from_slice(&data_bytes.to_le_bytes());
-    wav.extend_from_slice(&data);
+    append_pcm16(&mut wav, samples);
     wav
 }
 

@@ -63,7 +63,7 @@ package enum AudioBytesDecoder {
         let url = spillDirectory.appending(path: "\(UUID().uuidString)-tts.\(fileExtension)")
         defer { try? FileManager.default.removeItem(at: url) }
         do {
-            try bytes.write(to: url, options: .atomic)
+            try bytes.write(to: url)
         } catch {
             throw failure(
                 code: "tts-decode-failed",
@@ -120,7 +120,9 @@ package enum AudioBytesDecoder {
         // would otherwise reserve gigabytes before the first read. Compressed input legitimately
         // decodes to more frames than it has bytes (the MP3 fixture is 1 045 bytes and 5 760
         // frames), so the array still grows past this — which costs a realloc, not correctness.
-        samples.reserveCapacity(min(Int(file.length), bytes.count))
+        let maxFrames = Int64(format.sampleRate * Double(Self.maxDecodedAudioSeconds))
+        let maxReasonableFrames = Int(min(maxFrames, Int64(bytes.count) * 32))
+        samples.reserveCapacity(min(Int(file.length), maxReasonableFrames))
         // Gated on `framePosition`, never on a "read returned zero" convention: `read(into:)` throws
         // rather than returning an empty buffer at exact EOF for some container/format pairs, and a
         // loop that learns EOF from the throw cannot tell it apart from a corrupt tail.
@@ -143,7 +145,6 @@ package enum AudioBytesDecoder {
                     message: "\(source)'s audio decoded into a buffer with no float channel data")
             }
             let askedFrames = Int64(samples.count) + Int64(frames)
-            let maxFrames = Int64(format.sampleRate * Double(Self.maxDecodedAudioSeconds))
             guard askedFrames <= maxFrames else {
                 throw failure(
                     code: "tts-audio-too-long",
@@ -182,9 +183,18 @@ package enum AudioBytesDecoder {
     ) {
         if channelCount == 1 {
             let channel = channels[0]
-            for index in 0..<frames {
-                let sample = channel[index]
-                samples.append(sample.isFinite ? sample : 0)
+            var allFinite = true
+            for index in 0..<frames where !channel[index].isFinite {
+                allFinite = false
+                break
+            }
+            if allFinite {
+                samples.append(contentsOf: UnsafeBufferPointer(start: channel, count: frames))
+            } else {
+                for index in 0..<frames {
+                    let sample = channel[index]
+                    samples.append(sample.isFinite ? sample : 0)
+                }
             }
             return
         }
