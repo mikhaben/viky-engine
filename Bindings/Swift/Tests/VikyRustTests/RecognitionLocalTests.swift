@@ -260,6 +260,26 @@ struct RecognitionLocalTests {
         #expect(afterCommitScript.calls.count == 3)
         #expect(heard.last?.text == "One two. Three four. Five six. Seven eight.")
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func everyBatchLocalStartWarmsBecauseFirstDecodeAfterRestIsSlow() async throws {
+        let warmups = Mutex(0)
+        let recognizer = NativeRecognizer(
+            family: .parakeet, languages: .any,
+            prepare: { warmup in
+                if warmup { warmups.withLock { $0 += 1 } }
+            },
+            decode: { _, _, _, _ in NativeDecodeResult(text: "ok", confidence: 1) })
+        let batch = RustLocalSTTEngine(recognizer: recognizer)
+        try await batch.prepare()
+        try await batch.prepare()
+        try await batch.prepare()
+        #expect(warmups.withLock { $0 } == 3)
+
+        let streaming = RustLocalSTTEngine(recognizer: recognizer, streaming: true)
+        try await streaming.prepare()
+        #expect(warmups.withLock { $0 } == 3)
+    }
 }
 
 private typealias TestMallocLogger = @convention(c) (UInt32, UInt, UInt, UInt, UInt, UInt32) -> Void
