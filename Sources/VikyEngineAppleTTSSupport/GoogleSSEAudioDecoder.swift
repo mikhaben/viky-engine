@@ -13,6 +13,7 @@ package enum GoogleSSEAudioDecoder {
         startBufferSeconds: Double = StartBufferEmitter.defaultStartBufferSeconds,
         chunkSeconds: Double = StartBufferEmitter.defaultChunkSeconds,
         onFirstSound: (@Sendable () -> Void)? = nil,
+        onScanBytes: (@Sendable (Int) -> Void)? = nil,
         decodeJSONFallback: @Sendable (Data) async throws -> TTSChunk,
         yield: @escaping @Sendable (TTSChunk) -> Void
     ) async throws {
@@ -27,7 +28,8 @@ package enum GoogleSSEAudioDecoder {
         var sniffBuffer = Data()
         var jsonBuffer = Data()
         var parser = SSEParser(
-            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds, yield: emit)
+            startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds,
+            onScanBytes: onScanBytes, yield: emit)
         var receivedBytes = 0
 
         for try await chunk in chunks {
@@ -126,6 +128,7 @@ package enum GoogleSSEAudioDecoder {
             }
         }
 
+        private let onScanBytes: (@Sendable (Int) -> Void)?
         private let yield: @Sendable (TTSChunk) -> Void
         private var emitter: StartBufferEmitter
         private var lineBuffer = Data()
@@ -145,10 +148,12 @@ package enum GoogleSSEAudioDecoder {
         init(
             startBufferSeconds: Double,
             chunkSeconds: Double,
+            onScanBytes: (@Sendable (Int) -> Void)? = nil,
             yield: @escaping @Sendable (TTSChunk) -> Void
         ) {
             self.emitter = StartBufferEmitter(
                 startBufferSeconds: startBufferSeconds, chunkSeconds: chunkSeconds)
+            self.onScanBytes = onScanBytes
             self.yield = yield
         }
 
@@ -156,6 +161,7 @@ package enum GoogleSSEAudioDecoder {
             let searchStart = lineBuffer.count
             lineBuffer.append(chunk)
             var scan = lineBuffer.index(lineBuffer.startIndex, offsetBy: max(readOffset, searchStart))
+            onScanBytes?(lineBuffer.distance(from: scan, to: lineBuffer.endIndex))
             while let newline = lineBuffer[scan...].firstIndex(of: 0x0A) {
                 let lineStart = lineBuffer.index(lineBuffer.startIndex, offsetBy: readOffset)
                 var lineBytes = lineBuffer[lineStart..<newline]

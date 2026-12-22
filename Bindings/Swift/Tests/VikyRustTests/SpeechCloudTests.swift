@@ -12,6 +12,27 @@ import VikyEngineCore
 private let credential = "planted-fake-key"
 
 struct SpeechCloudTests {
+    private static let rustCoreBackend = StreamingSpeechBackend(
+        name: "VikyRustCore",
+        streamHTTP: { request, timeout in
+            let response = try await CloudSpeechHTTP.streamOnce(request, timeout: timeout)
+            return StreamingSpeechBackend.StreamResponse(
+                contentType: response.contentType, chunks: response.chunks, markFirstSound: response.markFirstSound)
+        },
+        decodeMP3: { chunks, source, startBuffer, chunkSeconds, onFirstSound, yield in
+            try await CloudMP3StreamDecoder.decode(
+                chunks, source: source, startBufferSeconds: startBuffer, chunkSeconds: chunkSeconds,
+                onFirstSound: onFirstSound, yield: yield)
+        },
+        decodeGoogleSSE: { chunks, contentType, startBuffer, chunkSeconds, onFirstSound, onScanBytes, fallback, yield in
+            try await CloudGoogleSSEDecoder.decode(
+                chunks, contentType: contentType, startBufferSeconds: startBuffer, chunkSeconds: chunkSeconds,
+                onFirstSound: onFirstSound, onScanBytes: onScanBytes, decodeJSONFallback: fallback, yield: yield)
+        },
+        decodeWholeMP3: { data, source in
+            try await NativeSynthesis.decode(container: data, fileExtension: "mp3", source: source)
+        })
+
     @Test(
         .timeLimit(.minutes(1)),
         arguments: zip(
@@ -316,37 +337,20 @@ struct SpeechCloudTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
-    func empty413MatchesSTTHTTPErrorMessageCodeAndDetail() async throws {
-        let server = try LocalSpeechServer { _, writer in
-            writer.sendAndDrop(
-                Data("HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
-        }
-        defer { server.stop() }
-        let url = try await server.start()
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.httpBody = Data(repeating: 0x61, count: 1_234)
-
-        var baselineFailure: EngineFailure?
-        do {
-            _ = try await STTHTTP.sendOnce(request, timeout: .seconds(5), module: .tts)
-        } catch let failure as EngineFailure {
-            baselineFailure = failure
-        }
-        let expected = try #require(baselineFailure)
-
-        var streamFailure: EngineFailure?
-        do {
-            _ = try await CloudSpeechHTTP.streamOnce(request, timeout: .seconds(5))
-        } catch let failure as EngineFailure {
-            streamFailure = failure
-        }
-        let actual = try #require(streamFailure)
-
-        #expect(actual.code == expected.code)
-        #expect(actual.message == expected.message)
-        #expect(actual.underlying == expected.underlying)
+    func sharedStreamingSpeechContractMatchesAppleAdapters() async throws {
+        try await StreamingSpeechContract.verifyXingHeaderFirstPieceSweep(
+            backend: Self.rustCoreBackend, clips: MP3XingFixtures.all)
+        try await StreamingSpeechContract.verifyGoogleSSELinearTime(backend: Self.rustCoreBackend)
+        try await StreamingSpeechContract.verifyEmpty413MatchesReference(
+            backend: Self.rustCoreBackend,
+            referenceSend: { request, timeout in
+                try await STTHTTP.sendOnce(request, timeout: timeout, module: .tts)
+            })
+        try await StreamingSpeechContract.verifyUndecodableAudioMatchesWholeDecode(backend: Self.rustCoreBackend)
+        try await StreamingSpeechContract.verifyTruncatedXingMP3FailsAfterPlayedAudio(
+            backend: Self.rustCoreBackend, clips: MP3XingFixtures.all)
+        try await StreamingSpeechContract.verifyTimeoutTotalBeforeFirstSoundAndStallAfterFirstSound(
+            backend: Self.rustCoreBackend, longMP3: Self.multiSecondMP3(repeats: 20))
     }
 
     private static func pcmBytes(frames: Int) -> Data {

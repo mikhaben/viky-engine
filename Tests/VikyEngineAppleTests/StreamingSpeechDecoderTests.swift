@@ -11,6 +11,29 @@ import VikyEngineCore
 
 @Suite("Streaming speech decoder and HTTP transport", .timeLimit(.minutes(1)))
 struct StreamingSpeechDecoderTests {
+    private static let appleBackend = StreamingSpeechBackend(
+        name: "VikyEngineApple",
+        streamHTTP: { request, timeout in
+            let response = try await STTHTTP.stream(
+                request, timeout: timeout, module: .tts, retriesStaleConnection: false, followsRedirects: false)
+            return StreamingSpeechBackend.StreamResponse(
+                contentType: response.contentType, chunks: response.chunks, markFirstSound: response.markFirstSound)
+        },
+        decodeMP3: { chunks, source, startBuffer, chunkSeconds, onFirstSound, yield in
+            try await StreamingAudioDecoder.decode(
+                chunks, fileExtension: "mp3", source: source, startBufferSeconds: startBuffer,
+                chunkSeconds: chunkSeconds, onFirstSound: onFirstSound, yield: yield)
+        },
+        decodeGoogleSSE: { chunks, contentType, startBuffer, chunkSeconds, onFirstSound, onScanBytes, fallback, yield in
+            try await GoogleSSEAudioDecoder.decode(
+                chunks, contentType: contentType, startBufferSeconds: startBuffer, chunkSeconds: chunkSeconds,
+                onFirstSound: onFirstSound, onScanBytes: onScanBytes, decodeJSONFallback: fallback, yield: yield)
+        },
+        decodeWholeMP3: { data, source in
+            let decoded = try await AudioBytesDecoder.decode(data, fileExtension: "mp3", source: source)
+            return TTSChunk(samples: decoded.samples, sampleRate: decoded.sampleRate)
+        })
+
     private static func multiSecondMP3(repeats: Int = 20) -> Data {
         let base = AudioBytesDecoderTests.mp3Fixture
         guard let firstFrame = mp3FrameOffsets(in: base).dropFirst().first else { return base }
@@ -58,35 +81,8 @@ struct StreamingSpeechDecoderTests {
     }
 
     @Test func xingHeaderMP3MatchesWholeDecodeForEveryFirstPieceSize() async throws {
-        for clip in MP3XingFixtures.all {
-            let expected = try await AudioBytesDecoder.decode(clip.data, fileExtension: "mp3", source: "OpenAI")
-            for firstSize in 1...clip.headerPastBytes {
-                let input = AsyncThrowingStream<Data, any Error> { continuation in
-                    continuation.yield(Data(clip.data.prefix(firstSize)))
-                    var offset = firstSize
-                    while offset < clip.data.count {
-                        let end = min(offset + 1_024, clip.data.count)
-                        continuation.yield(Data(clip.data[offset..<end]))
-                        offset = end
-                    }
-                    continuation.finish()
-                }
-                let collected = Mutex<[TTSChunk]>([])
-                try await StreamingAudioDecoder.decode(
-                    input, fileExtension: "mp3", source: "OpenAI", startBufferSeconds: 0.05, chunkSeconds: 0.05
-                ) { chunk in
-                    collected.withLock { $0.append(chunk) }
-                }
-                let actual = collected.withLock { $0 }.flatMap(\.samples)
-                let maxDiff = zip(actual, expected.samples).map { abs($0 - $1) }.max() ?? 0
-                if actual.count != expected.samples.count || maxDiff >= 1e-5 {
-                    Issue.record(
-                        "\(clip.name) firstSize=\(firstSize): count \(actual.count) != \(expected.samples.count), maxDiff=\(maxDiff)"
-                    )
-                    break
-                }
-            }
-        }
+        try await StreamingSpeechContract.verifyXingHeaderFirstPieceSweep(
+            backend: Self.appleBackend, clips: MP3XingFixtures.all)
     }
 
     @Test func veryShortAndMultiSecondMP3MatchWholeFileDecodeAndStreamIncrementally() async throws {
@@ -146,80 +142,20 @@ struct StreamingSpeechDecoderTests {
     }
 
     @Test func undecodableStreamMatchesAudioBytesDecoderErrorContract() async throws {
-        let bodies = [
-            Data("<html>captive portal</html>".utf8),
-            Data(("<html>" + String(repeating: "proxy error ", count: 1_000) + "</html>").utf8),
-        ]
-        for body in bodies {
-            var wholeFailure: EngineFailure?
-            do {
-                _ = try await AudioBytesDecoder.decode(body, fileExtension: "mp3", source: "OpenAI")
-                Issue.record("AudioBytesDecoder accepted undecodable body")
-            } catch let failure as EngineFailure {
-                wholeFailure = failure
-            }
-            let expected = try #require(wholeFailure)
-
-            var streamFailure: EngineFailure?
-            do {
-                try await StreamingAudioDecoder.decode(
-                    byteStream(body, chunkSize: 1_024), fileExtension: "mp3", source: "OpenAI"
-                ) { _ in }
-                Issue.record("StreamingAudioDecoder accepted undecodable body")
-            } catch let failure as EngineFailure {
-                streamFailure = failure
-            }
-            let actual = try #require(streamFailure)
-
-            #expect(actual.code == expected.code)
-            #expect(actual.message == expected.message)
-            #expect(actual.underlying?.isEmpty == false)
-        }
+        try await StreamingSpeechContract.verifyUndecodableAudioMatchesWholeDecode(backend: Self.appleBackend)
     }
 
     @Test func truncatedXingMP3FailsAfterYieldingPlayedAudioMatchingWholeFileErrorContract() async throws {
-        var verifiedTruncations = 0
-        for clip in MP3XingFixtures.all {
-            for cut in [2_500, clip.data.count / 2, clip.data.count - 50] {
-                let truncated = Data(clip.data.prefix(cut))
-                var wholeFailure: EngineFailure?
-                do {
-                    _ = try await AudioBytesDecoder.decode(truncated, fileExtension: "mp3", source: "OpenAI")
-                } catch let failure as EngineFailure {
-                    wholeFailure = failure
-                }
+        try await StreamingSpeechContract.verifyTruncatedXingMP3FailsAfterPlayedAudio(
+            backend: Self.appleBackend, clips: MP3XingFixtures.all)
+    }
 
-                let collected = Mutex<[TTSChunk]>([])
-                var streamFailure: EngineFailure?
-                do {
-                    try await StreamingAudioDecoder.decode(
-                        byteStream(truncated, chunkSize: 512), fileExtension: "mp3", source: "OpenAI",
-                        startBufferSeconds: 0.05, chunkSeconds: 0.05
-                    ) { chunk in
-                        collected.withLock { $0.append(chunk) }
-                    }
-                } catch let failure as EngineFailure {
-                    streamFailure = failure
-                }
-
-                if let expected = wholeFailure {
-                    verifiedTruncations += 1
-                    #expect(expected.code == "tts-decode-failed")
-                    let actual = try #require(streamFailure, "\(clip.name) cut=\(cut) succeeded instead of failing")
-                    let played = collected.withLock { $0 }.reduce(0) { $0 + $1.samples.count }
-                    #expect(played > 0)
-                    #expect(actual.code == expected.code)
-                    #expect(
-                        actual.message
-                            == "OpenAI's audio stopped decoding \(played) samples in — the response is truncated or corrupt"
-                    )
-                    #expect(actual.underlying?.isEmpty == false)
-                } else {
-                    #expect(streamFailure == nil, "\(clip.name) cut=\(cut) failed when AudioBytesDecoder succeeded")
-                }
-            }
-        }
-        #expect(verifiedTruncations >= 8)
+    @Test func empty413MatchesSTTHTTPErrorMessageCodeAndDetail() async throws {
+        try await StreamingSpeechContract.verifyEmpty413MatchesReference(
+            backend: Self.appleBackend,
+            referenceSend: { request, timeout in
+                try await STTHTTP.sendOnce(request, timeout: timeout, module: .tts)
+            })
     }
 
     @Test(arguments: [3, 19, 1024])
@@ -265,29 +201,7 @@ struct StreamingSpeechDecoderTests {
     }
 
     @Test func googleSSELargeSingleEventDecodesInLinearTime() async throws {
-        let frames = 24_000 * 60
-        let raw = Data(count: frames * 2)
-        let sse =
-            "event: step.delta\r\n"
-            + "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"audio\","
-            + "\"mime_type\":\"audio/l16;rate=24000\",\"data\":\"\(raw.base64EncodedString())\"}}\r\n\r\n"
-            + "data: [DONE]\r\n\r\n"
-        let payload = Data(sse.utf8)
-
-        let totalSamples = Mutex(0)
-        let start = ContinuousClock.now
-        try await GoogleSSEAudioDecoder.decode(
-            byteStream(payload, chunkSize: 16_384),
-            contentType: "text/event-stream",
-            decodeJSONFallback: { _ in
-                Issue.record("SSE stream fell back to JSON")
-                return TTSChunk(samples: [], sampleRate: 24_000)
-            },
-            yield: { chunk in totalSamples.withLock { $0 += chunk.samples.count } })
-        let elapsed = ContinuousClock.now - start
-
-        #expect(totalSamples.withLock { $0 } == frames)
-        #expect(elapsed < .seconds(1))
+        try await StreamingSpeechContract.verifyGoogleSSELinearTime(backend: Self.appleBackend)
     }
 
     @Test func utteranceAssemblerRequestsResumeRampOnlyAfterAnUnderrun() {
@@ -475,119 +389,9 @@ struct StreamingSpeechDecoderTests {
         #expect(await closedIterator.next() != nil)
     }
 
-    @Test func timeoutIsATotalLimitUntilFirstSoundEvenWhenHeadersOrTrickleBytesArrive() async throws {
-        let mp3 = Self.multiSecondMP3(repeats: 16)
-        let timeout = Duration.milliseconds(350)
-
-        let delayedAfterHeaders = try ScriptedStreamingHTTPServer { _, writer in
-            try? await Task.sleep(for: .milliseconds(200))
-            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
-            try? await Task.sleep(for: .milliseconds(250))
-            writer.sendChunk(mp3)
-            writer.finishChunked()
-        }
-        defer { delayedAfterHeaders.stop() }
-        var headersRequest = URLRequest(url: try await delayedAfterHeaders.start())
-        headersRequest.httpMethod = "POST"
-
-        do {
-            let response = try await STTHTTP.stream(
-                headersRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
-            try await StreamingAudioDecoder.decode(
-                response.chunks, fileExtension: "mp3", source: "OpenAI", onFirstSound: response.markFirstSound
-            ) { _ in }
-            Issue.record("delayed-after-headers stream exceeded total timeout before first sound without failing")
-        } catch let failure as EngineFailure {
-            #expect(failure.code == "tts-timeout")
-        }
-
-        let tricklingBeforeFirstSound = try ScriptedStreamingHTTPServer { _, writer in
-            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
-            var offset = 0
-            for _ in 0..<8 {
-                let end = min(offset + 64, mp3.count)
-                writer.sendChunk(Data(mp3[offset..<end]))
-                offset = end
-                try? await Task.sleep(for: .milliseconds(80))
-            }
-            writer.sendChunk(Data(mp3[offset...]))
-            writer.finishChunked()
-        }
-        defer { tricklingBeforeFirstSound.stop() }
-        var trickleRequest = URLRequest(url: try await tricklingBeforeFirstSound.start())
-        trickleRequest.httpMethod = "POST"
-
-        do {
-            let response = try await STTHTTP.stream(
-                trickleRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
-            try await StreamingAudioDecoder.decode(
-                response.chunks, fileExtension: "mp3", source: "OpenAI", onFirstSound: response.markFirstSound
-            ) { _ in }
-            Issue.record("trickling stream exceeded total timeout before first sound without failing")
-        } catch let failure as EngineFailure {
-            #expect(failure.code == "tts-timeout")
-        }
-    }
-
-    @Test func timeoutBecomesAStallLimitAfterFirstSoundAllowsLongStreamAndFailsOnSilentStall() async throws {
-        let mp3 = Self.multiSecondMP3(repeats: 20)
-        let expected = try await AudioBytesDecoder.decode(mp3, fileExtension: "mp3", source: "OpenAI")
-        let timeout = Duration.milliseconds(350)
-
-        let slowButActive = try ScriptedStreamingHTTPServer { _, writer in
-            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
-            let initial = min(6_000, mp3.count)
-            writer.sendChunk(Data(mp3.prefix(initial)))
-            var offset = initial
-            let remaining = mp3.count - initial
-            let step = max(512, remaining / 5)
-            while offset < mp3.count {
-                try? await Task.sleep(for: .milliseconds(110))
-                let end = min(offset + step, mp3.count)
-                writer.sendChunk(Data(mp3[offset..<end]))
-                offset = end
-            }
-            writer.finishChunked()
-        }
-        defer { slowButActive.stop() }
-        var slowRequest = URLRequest(url: try await slowButActive.start())
-        slowRequest.httpMethod = "POST"
-
-        let collected = Mutex<[TTSChunk]>([])
-        let slowResponse = try await STTHTTP.stream(
-            slowRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
-        try await StreamingAudioDecoder.decode(
-            slowResponse.chunks, fileExtension: "mp3", source: "OpenAI", onFirstSound: slowResponse.markFirstSound
-        ) { chunk in
-            collected.withLock { $0.append(chunk) }
-        }
-        #expect(collected.withLock { $0 }.flatMap(\.samples).count == expected.samples.count)
-
-        let stallingAfterFirstSound = try ScriptedStreamingHTTPServer { _, writer in
-            writer.sendHeaders(status: 200, contentType: "audio/mpeg", chunked: true)
-            writer.sendChunk(Data(mp3.prefix(min(6_000, mp3.count))))
-            try? await Task.sleep(for: .milliseconds(700))
-            writer.finishChunked()
-        }
-        defer { stallingAfterFirstSound.stop() }
-        var stallRequest = URLRequest(url: try await stallingAfterFirstSound.start())
-        stallRequest.httpMethod = "POST"
-
-        let playedBeforeStall = Mutex(0)
-        do {
-            let stallResponse = try await STTHTTP.stream(
-                stallRequest, timeout: timeout, module: .tts, retriesStaleConnection: false)
-            try await StreamingAudioDecoder.decode(
-                stallResponse.chunks, fileExtension: "mp3", source: "OpenAI",
-                onFirstSound: stallResponse.markFirstSound
-            ) { chunk in
-                playedBeforeStall.withLock { $0 += chunk.samples.count }
-            }
-            Issue.record("stalled stream after first sound did not fail")
-        } catch let failure as EngineFailure {
-            #expect(failure.code == "tts-timeout")
-            #expect(playedBeforeStall.withLock { $0 } > 0)
-        }
+    @Test func timeoutIsTotalUntilFirstSoundAndBecomesAStallLimitAfterFirstSound() async throws {
+        try await StreamingSpeechContract.verifyTimeoutTotalBeforeFirstSoundAndStallAfterFirstSound(
+            backend: Self.appleBackend, longMP3: Self.multiSecondMP3(repeats: 20))
     }
 }
 
