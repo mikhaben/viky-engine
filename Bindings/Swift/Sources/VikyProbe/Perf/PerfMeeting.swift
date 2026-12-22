@@ -8,6 +8,7 @@ import VikyRustAppleMeeting
 
 private let rate = 16_000
 private let packetSamples = 1_600
+private let openingPackets = 10
 private let origin = 10.0
 private let diarizerFrameSamples = 1_280
 
@@ -15,17 +16,18 @@ private let diarizerFrameSamples = 1_280
     for minutes in [10, 30] {
         for labelled in [false, true] { try await measureMeeting(minutes: minutes, labelled: labelled) }
     }
+    try await measureMeeting(minutes: 10, labelled: false, quietSystem: true)
 }
 
 @Sendable func runPerfMeetingLong() async throws {
     try await measureMeeting(minutes: 120, labelled: false)
 }
 
-private func measureMeeting(minutes: Int, labelled: Bool) async throws {
+private func measureMeeting(minutes: Int, labelled: Bool, quietSystem: Bool = false) async throws {
     let root = FileManager.default.temporaryDirectory.appending(path: "viky-perf-meeting-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let stage = MeetingStage(packets: minutes * 60 * rate / packetSamples)
-    let speech = [ScriptedSpeech(shape: .sentences), ScriptedSpeech(shape: .sentences)]
+    let speech = [ScriptedSpeech(shape: quietSystem ? .silence : .sentences), ScriptedSpeech(shape: .sentences)]
     let turns = ScriptedSpeech(shape: .sentences)
     let labelling = labelled ? FixtureLabelling(turns: turns) : nil
     let lanes = speech.map {
@@ -34,7 +36,7 @@ private func measureMeeting(minutes: Int, labelled: Bool) async throws {
     }
     let apple = RustMeetingModules(
         apple: MeetingSession.Modules(
-            system: StagedSystemInput(stage: stage), microphone: StagedMicrophone(stage: stage),
+            system: StagedSystemInput(stage: stage, isQuiet: quietSystem), microphone: StagedMicrophone(stage: stage),
             systemSTT: MeetingSTTLane(engine: lanes[0].engine, windowSeconds: 30),
             microphoneSTT: MeetingSTTLane(engine: lanes[1].engine, windowSeconds: 30)))
     let modules = RustMeetingModules(
@@ -74,21 +76,22 @@ private func measureMeeting(minutes: Int, labelled: Bool) async throws {
     let archived = try FileManager.default.attributesOfItem(atPath: systemURL.path)[.size] as? Int ?? 0
     let passes = speech.map(\.load.passes).reduce(0, +)
     let summary = await counts.value
-    PerfRow("meeting", "\(minutes)min-labelled=\(labelled)", per: "audio-second", units: seconds).report([
-        ("instructions", rounded(Double(after.instructions - before.instructions) / seconds)),
-        ("cpu_us", rounded(Double(after.cpuNanoseconds - before.cpuNanoseconds) / 1_000 / seconds)),
-        ("switches", rounded(Double(after.contextSwitches - before.contextSwitches) / seconds)),
-        ("allocations", rounded(Double(tally.count) / seconds)),
-        ("allocated_bytes", rounded(Double(tally.bytes) / seconds)),
-        ("wall_s", rounded((ContinuousClock.now - started) / .seconds(1))),
-        ("footprint_mb_by_quarter", footprints.map { rounded(Double($0) / 1_048_576) }.joined(separator: ",")),
-        ("archive_bytes_per_lane", rounded(Double(archived) / seconds)),
-        ("live_encoder_passes", rounded(Double(passes) / seconds)),
-        ("turn_encoder_passes", rounded(Double(turns.load.passes) / seconds)),
-        ("diarized_seconds", rounded((labelling?.diarizedSeconds ?? 0) / seconds)),
-        ("segments", "\(result?.segments.count ?? 0)"),
-        ("events", summary.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")),
-    ])
+    PerfRow("meeting", "\(minutes)min-labelled=\(labelled)-quiet=\(quietSystem)", per: "audio-second", units: seconds)
+        .report([
+            ("instructions", rounded(Double(after.instructions - before.instructions) / seconds)),
+            ("cpu_us", rounded(Double(after.cpuNanoseconds - before.cpuNanoseconds) / 1_000 / seconds)),
+            ("switches", rounded(Double(after.contextSwitches - before.contextSwitches) / seconds)),
+            ("allocations", rounded(Double(tally.count) / seconds)),
+            ("allocated_bytes", rounded(Double(tally.bytes) / seconds)),
+            ("wall_s", rounded((ContinuousClock.now - started) / .seconds(1))),
+            ("footprint_mb_by_quarter", footprints.map { rounded(Double($0) / 1_048_576) }.joined(separator: ",")),
+            ("archive_bytes_per_lane", rounded(Double(archived) / seconds)),
+            ("live_encoder_passes", rounded(Double(passes) / seconds)),
+            ("turn_encoder_passes", rounded(Double(turns.load.passes) / seconds)),
+            ("diarized_seconds", rounded((labelling?.diarizedSeconds ?? 0) / seconds)),
+            ("segments", "\(result?.segments.count ?? 0)"),
+            ("events", summary.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined(separator: ",")),
+        ])
 }
 
 private func name(of event: MeetingEvent) -> String {
@@ -104,12 +107,15 @@ private final class MeetingStage: Sendable {
 
     var seconds: Double { Double(progress.withLock { $0 } * packetSamples) / Double(rate) }
 
-    func packet(_ index: Int) async throws -> MeetingCapturePacket {
+    func packet(_ index: Int, isQuiet: Bool = false) async throws -> MeetingCapturePacket {
         if index.isMultiple(of: 5) { try await Task.sleep(for: .milliseconds(1)) }
         progress.withLock { $0 = max($0, index + 1) }
         let start = origin + Double(index * packetSamples) / Double(rate)
         return MeetingCapturePacket(
-            chunk: AudioChunk(samples: positionedChunk(at: index * packetSamples), startSample: 0),
+            chunk: AudioChunk(
+                samples: isQuiet && index >= openingPackets
+                    ? [Float](repeating: 0, count: packetSamples) : positionedChunk(at: index * packetSamples),
+                startSample: 0),
             captureStartSeconds: start, captureEndSeconds: start + Double(packetSamples) / Double(rate))
     }
 
@@ -126,11 +132,15 @@ private final class MeetingStage: Sendable {
 
 private actor StagedSystemInput: SystemAudioInput {
     private let stage: MeetingStage
+    private let isQuiet: Bool
 
-    init(stage: MeetingStage) { self.stage = stage }
+    init(stage: MeetingStage, isQuiet: Bool) {
+        self.stage = stage
+        self.isQuiet = isQuiet
+    }
 
     func start() async throws -> AsyncThrowingStream<SystemAudioEvent, any Error> {
-        let stage = stage
+        let (stage, isQuiet) = (stage, isQuiet)
         let next = Mutex(0)
         return AsyncThrowingStream(unfolding: {
             let index = next.withLock { next in
@@ -141,7 +151,7 @@ private actor StagedSystemInput: SystemAudioInput {
                 await stage.stopped()
                 return nil
             }
-            return .packet(try await stage.packet(index))
+            return .packet(try await stage.packet(index, isQuiet: isQuiet))
         })
     }
 

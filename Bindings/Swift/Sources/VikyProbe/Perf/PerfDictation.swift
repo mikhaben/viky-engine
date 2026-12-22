@@ -26,6 +26,21 @@ private let queueSamples = 56_000
         ("level_events", rounded(Double(events) / (Double(callbacks * callbackSamples) / Double(rate))))
     ])
     for minutes in [1, 10, 60] { try await measureTakeCopies(minutes: minutes) }
+    try await countWarmups()
+}
+
+private func countWarmups() async throws {
+    let warmups = Mutex(0)
+    let starts = 10
+    let engine = RustLocalSTTEngine(
+        recognizer: NativeRecognizer(
+            family: .parakeet, languages: .any,
+            prepare: { warmup in if warmup { warmups.withLock { $0 += 1 } } },
+            decode: { _, _, _, _ in NativeDecodeResult(text: "done", confidence: 1) }))
+    for _ in 0..<starts { try await engine.prepare() }
+    PerfRow("dictation", "warmup-decodes", per: "record-start", units: Double(starts)).report([
+        ("warmups", rounded(Double(warmups.withLock { $0 }) / Double(starts)))
+    ])
 }
 
 private func drainLeasedInput() async throws {
