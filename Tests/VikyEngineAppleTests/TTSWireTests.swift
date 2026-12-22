@@ -103,7 +103,7 @@ struct TTSWireTests {
         let request = try ElevenLabsTTSEngine.speechRequest(
             apiKey: "el-test", model: "eleven_flash_v2_5", voice: "voice-abc", text: "hello")
 
-        #expect(request.url?.absoluteString == "https://api.elevenlabs.io/v1/text-to-speech/voice-abc")
+        #expect(request.url?.absoluteString == "https://api.elevenlabs.io/v1/text-to-speech/voice-abc/stream")
         #expect(request.value(forHTTPHeaderField: "xi-api-key") == "el-test")
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)  // not Bearer auth
 
@@ -317,6 +317,7 @@ struct TTSWireTests {
         let body = try json(request)
         #expect(body["model"] as? String == "gemini-2.5-flash-preview-tts")
         #expect(body["input"] as? String == "hello")
+        #expect(body["stream"] as? Bool == true)
         #expect((body["response_format"] as? [String: Any])?["type"] as? String == "audio")
         let speechConfig = (body["generation_config"] as? [String: Any])?["speech_config"] as? [[String: Any]]
         #expect(speechConfig?.count == 1)
@@ -1085,16 +1086,15 @@ struct TTSWireTests {
         #expect(chunks.first?.sampleRate == 22_050)
     }
 
-    /// None of these cloud adapters is a streaming-audio engine.
-    @Test func noCloudAdapterClaimsToStream() {
-        let capabilities = [
+    @Test func streamingCloudAdaptersAdvertiseStreamingWhileUnaryXAIStaysFalse() {
+        let streaming = [
             OpenAISpeechTTSEngine(apiKey: "k", model: "m").capabilities,
             ElevenLabsTTSEngine(apiKey: "k", model: "m").capabilities,
             GoogleTTSEngine(apiKey: "k", model: "m").capabilities,
-            XAITTSEngine(apiKey: "k").capabilities,
             OpenRouterTTSEngine(apiKey: "k", model: "m").capabilities,
         ]
-        #expect(capabilities.allSatisfy { $0.streamingAudioOut == false })
+        #expect(streaming.allSatisfy { $0.streamingAudioOut == true })
+        #expect(XAITTSEngine(apiKey: "k").capabilities.streamingAudioOut == false)
     }
 
     @Test func capabilitiesCarryOpenAIAndXAIWireFacts() {

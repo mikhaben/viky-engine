@@ -73,7 +73,7 @@ public struct OpenRouterTTSEngine: TTSEngine, APIKeyVerifying {
     private let voice: String
     private let style: String?
     private let inFlight = TTSRequestStream.InFlight()
-    private let send: @Sendable (URLRequest, Duration) async throws -> Data
+    private let stream: @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
 
     /// - Parameters:
     ///   - apiKey: sent as `Authorization: Bearer`.
@@ -82,23 +82,31 @@ public struct OpenRouterTTSEngine: TTSEngine, APIKeyVerifying {
     ///     ``defaultVoice(forModel:)``, which is `nil` for most models — see there.
     ///   - style: sent as `instructions` only when the model is one that accepts it.
     public init(apiKey: String, model: String, voice: String = "", style: String? = nil) {
-        self.init(apiKey: apiKey, model: model, voice: voice, style: style, send: STTHTTP.sender(for: .tts))
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, style: style,
+            stream: STTHTTP.streamSender(for: .tts))
     }
 
-    /// The same adapter with the network swapped out — the suite's seam, as on every other adapter.
     init(
         apiKey: String, model: String, voice: String, style: String?,
         send: @escaping @Sendable (URLRequest, Duration) async throws -> Data
+    ) {
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, style: style,
+            stream: CloudTTS.streamFromSend(send))
+    }
+
+    init(
+        apiKey: String, model: String, voice: String, style: String?,
+        stream: @escaping @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
     ) {
         self.apiKey = apiKey
         self.model = model
         self.voice = voice
         self.style = style
-        self.send = send
+        self.stream = stream
         capabilities = TTSCapabilities(
-            voices: Self.voices.map(\.id), streamingAudioOut: false,
-            // Unverified, and unverifiable in general: the rate is the routed vendor's, and it
-            // differs between them. A hint only — the decoded chunk carries what actually arrived.
+            voices: Self.voices.map(\.id), streamingAudioOut: true,
             outputSampleRate: 24_000,
             supportsVoiceInstructions: Self.supportsVoiceInstructions(forModel: model),
             inputCharacterLimit: Self.inputCharacterLimit ?? 0,
@@ -110,12 +118,16 @@ public struct OpenRouterTTSEngine: TTSEngine, APIKeyVerifying {
     public func prepare() async throws(EngineFailure) {}
 
     public func synthesize(_ request: TTSRequest) -> AsyncThrowingStream<TTSChunk, Error> {
-        TTSRequestStream.wholeSynthesis(id: request.id, inFlight: inFlight) { try await run(request) }
+        TTSRequestStream.stream(id: request.id, inFlight: inFlight) { continuation in
+            try await run(request) { chunk in continuation.yield(chunk) }
+        }
     }
 
     public func cancel(_ id: TTSRequestID) async { inFlight.cancel(id) }
 
-    private func run(_ request: TTSRequest) async throws -> TTSChunk {
+    private func run(
+        _ request: TTSRequest, yield: @escaping @Sendable (TTSChunk) -> Void
+    ) async throws {
         guard apiKey.isEmpty == false else {
             throw CloudTTS.missingKey(provider: "OpenRouter", adapter: "OpenRouterTTSEngine")
         }
@@ -128,17 +140,15 @@ public struct OpenRouterTTSEngine: TTSEngine, APIKeyVerifying {
                 detail: "the voice roster for \(model) belongs to the vendor it routes to, and this "
                     + "engine has no default for it. Pass the voice id that model accepts.")
         }
-        // No upper bound to apply — the vendor's, not OpenRouter's — but the empty-text guard is
-        // universal, and skipping this call entirely is how one adapter ends up without it.
         let text = try CloudTTS.checkedInput(
             request.text, limit: Self.inputCharacterLimit, provider: "OpenRouter",
             detail: "for \(model)")
 
         let urlRequest = try Self.speechRequest(
             apiKey: apiKey, model: model, voice: voice, style: style, text: text)
-        let data = try await send(urlRequest, STTHTTP.flatTimeout)
-        let decoded = try await AudioBytesDecoder.decode(data, fileExtension: "mp3", source: "OpenRouter")
-        return TTSChunk(samples: decoded.samples, sampleRate: decoded.sampleRate)
+        let response = try await stream(urlRequest, STTHTTP.flatTimeout)
+        try await StreamingAudioDecoder.decode(
+            response.chunks, fileExtension: "mp3", source: "OpenRouter", yield: yield)
     }
 
     // MARK: - Request composition

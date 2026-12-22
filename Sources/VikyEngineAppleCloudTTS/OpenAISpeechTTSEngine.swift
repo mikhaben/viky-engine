@@ -63,7 +63,7 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
     private let voice: String
     private let style: String?
     private let inFlight = TTSRequestStream.InFlight()
-    private let send: @Sendable (URLRequest, Duration) async throws -> Data
+    private let stream: @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
 
     /// - Parameters:
     ///   - apiKey: sent as `Authorization: Bearer`.
@@ -75,27 +75,32 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
     ///     content; an empty `instructions` field is a *steering instruction that says nothing*,
     ///     which is not the same as sending none.
     public init(apiKey: String, model: String, voice: String = defaultVoice, style: String? = nil) {
-        self.init(apiKey: apiKey, model: model, voice: voice, style: style, send: STTHTTP.sender(for: .tts))
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, style: style,
+            stream: STTHTTP.streamSender(for: .tts))
     }
 
-    /// The same adapter with the network swapped out — the suite's seam, as on every other adapter.
     init(
         apiKey: String, model: String, voice: String, style: String?,
         send: @escaping @Sendable (URLRequest, Duration) async throws -> Data
+    ) {
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, style: style,
+            stream: CloudTTS.streamFromSend(send))
+    }
+
+    init(
+        apiKey: String, model: String, voice: String, style: String?,
+        stream: @escaping @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
     ) {
         self.apiKey = apiKey
         self.model = model
         self.voice = voice
         self.style = style
-        self.send = send
+        self.stream = stream
         capabilities = TTSCapabilities(
             voices: Self.voices.map(\.id),
-            // One request, one complete MP3 back. Streaming synthesis exists on this endpoint and is
-            // deliberately out of scope for v1.
-            streamingAudioOut: false,
-            // OpenAI documents its raw `pcm` response format as "24kHz (16-bit signed, low-endian)";
-            // the MP3 is that same signal in a container. A hint either way — the decoded chunk
-            // carries the rate that actually came back.
+            streamingAudioOut: true,
             outputSampleRate: 24_000,
             supportsVoiceInstructions: Self.supportsVoiceInstructions,
             inputCharacterLimit: Self.inputCharacterLimit,
@@ -109,12 +114,16 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
     public func prepare() async throws(EngineFailure) {}
 
     public func synthesize(_ request: TTSRequest) -> AsyncThrowingStream<TTSChunk, Error> {
-        TTSRequestStream.wholeSynthesis(id: request.id, inFlight: inFlight) { try await run(request) }
+        TTSRequestStream.stream(id: request.id, inFlight: inFlight) { continuation in
+            try await run(request) { chunk in continuation.yield(chunk) }
+        }
     }
 
     public func cancel(_ id: TTSRequestID) async { inFlight.cancel(id) }
 
-    private func run(_ request: TTSRequest) async throws -> TTSChunk {
+    private func run(
+        _ request: TTSRequest, yield: @escaping @Sendable (TTSChunk) -> Void
+    ) async throws {
         guard apiKey.isEmpty == false else {
             throw CloudTTS.missingKey(provider: "OpenAI", adapter: "OpenAISpeechTTSEngine")
         }
@@ -126,9 +135,9 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
 
         let urlRequest = try Self.speechRequest(
             apiKey: apiKey, model: model, voice: voice, style: style, text: text)
-        let data = try await send(urlRequest, STTHTTP.flatTimeout)
-        let decoded = try await AudioBytesDecoder.decode(data, fileExtension: "mp3", source: "OpenAI")
-        return TTSChunk(samples: decoded.samples, sampleRate: decoded.sampleRate)
+        let response = try await stream(urlRequest, STTHTTP.flatTimeout)
+        try await StreamingAudioDecoder.decode(
+            response.chunks, fileExtension: "mp3", source: "OpenAI", yield: yield)
     }
 
     // MARK: - Request composition

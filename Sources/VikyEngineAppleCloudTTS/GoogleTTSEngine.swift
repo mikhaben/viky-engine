@@ -82,6 +82,7 @@ public struct GoogleTTSEngine: TTSEngine, APIKeyVerifying {
     private let style: String?
     private let inFlight = TTSRequestStream.InFlight()
     private let send: @Sendable (URLRequest, Duration) async throws -> Data
+    private let stream: @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
 
     /// - Parameters:
     ///   - apiKey: sent as `x-goog-api-key`.
@@ -91,21 +92,33 @@ public struct GoogleTTSEngine: TTSEngine, APIKeyVerifying {
     ///   - style: a director's note in the spoken text for the ``legacyInlineStyleModels``, a
     ///     `speech_metadata` annotation for every other model.
     public init(apiKey: String, model: String, voice: String = "", style: String? = nil) {
-        self.init(apiKey: apiKey, model: model, voice: voice, style: style, send: STTHTTP.sender(for: .tts))
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, style: style, send: STTHTTP.sender(for: .tts),
+            stream: STTHTTP.streamSender(for: .tts))
     }
 
-    /// The same adapter with the network swapped out — the suite's seam, as on every other adapter.
     init(
         apiKey: String, model: String, voice: String, style: String?,
         send: @escaping @Sendable (URLRequest, Duration) async throws -> Data
+    ) {
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, style: style, send: send,
+            stream: CloudTTS.streamFromSend(send))
+    }
+
+    init(
+        apiKey: String, model: String, voice: String, style: String?,
+        send: @escaping @Sendable (URLRequest, Duration) async throws -> Data,
+        stream: @escaping @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
     ) {
         self.apiKey = apiKey
         self.model = model
         self.voice = voice
         self.style = style
         self.send = send
+        self.stream = stream
         capabilities = TTSCapabilities(
-            voices: Self.voices.map(\.id), streamingAudioOut: false,
+            voices: Self.voices.map(\.id), streamingAudioOut: true,
             outputSampleRate: Double(Self.defaultSampleRate),
             supportsVoiceInstructions: Self.supportsVoiceInstructions,
             inputCharacterLimit: Self.inputCharacterLimit,
@@ -117,12 +130,16 @@ public struct GoogleTTSEngine: TTSEngine, APIKeyVerifying {
     public func prepare() async throws(EngineFailure) {}
 
     public func synthesize(_ request: TTSRequest) -> AsyncThrowingStream<TTSChunk, Error> {
-        TTSRequestStream.wholeSynthesis(id: request.id, inFlight: inFlight) { try await run(request) }
+        TTSRequestStream.stream(id: request.id, inFlight: inFlight) { continuation in
+            try await run(request) { chunk in continuation.yield(chunk) }
+        }
     }
 
     public func cancel(_ id: TTSRequestID) async { inFlight.cancel(id) }
 
-    private func run(_ request: TTSRequest) async throws -> TTSChunk {
+    private func run(
+        _ request: TTSRequest, yield: @escaping @Sendable (TTSChunk) -> Void
+    ) async throws {
         guard apiKey.isEmpty == false else {
             throw CloudTTS.missingKey(provider: "Google", adapter: "GoogleTTSEngine")
         }
@@ -133,17 +150,18 @@ public struct GoogleTTSEngine: TTSEngine, APIKeyVerifying {
                 detail: "Gemini's speech config requires one of its 30 prebuilt voice names and "
                     + "documents no default. Pass one as TTSRequest.voice or at construction.")
         }
-        // The cap applies to what is sent, style included — a director's note or an annotation is
-        // tokens the model reads like any other. The styled string is the longer of the two
-        // shapes, so it bounds either.
         _ = try CloudTTS.checkedInput(
             Self.styledInput(style: style, text: request.text), limit: Self.inputCharacterLimit,
             provider: "Google", detail: "for the Interactions API's 32k-token context")
 
         let urlRequest = try Self.speechRequest(
             apiKey: apiKey, model: model, voice: voice, text: request.text, style: style)
-        let data = try await send(urlRequest, STTHTTP.flatTimeout)
-        return try await Self.decodeAudio(data)
+        let response = try await stream(urlRequest, STTHTTP.flatTimeout)
+        try await GoogleSSEAudioDecoder.decode(
+            response.chunks,
+            contentType: response.contentType,
+            decodeJSONFallback: { data in try await Self.decodeAudio(data) },
+            yield: yield)
     }
 
     // MARK: - Request composition
@@ -208,11 +226,12 @@ public struct GoogleTTSEngine: TTSEngine, APIKeyVerifying {
         struct Body: Encodable {
             let model: String
             let input: Input
+            let stream = true
             let responseFormat: ResponseFormat
             let generationConfig: GenerationConfig
 
             enum CodingKeys: String, CodingKey {
-                case model, input
+                case model, input, stream
                 case responseFormat = "response_format"
                 case generationConfig = "generation_config"
             }

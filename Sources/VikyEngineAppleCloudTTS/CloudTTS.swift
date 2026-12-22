@@ -1,4 +1,5 @@
 import Foundation
+import VikyEngineAppleSupport
 import VikyEngineAppleTTSSupport
 import VikyEngineCore
 
@@ -82,5 +83,17 @@ enum CloudTTS {
         EngineFailure(
             module: .tts, kind: .recoverable, code: "tts-no-voice",
             message: "no voice is selected for \(provider) — \(detail)")
+    }
+
+    static func streamFromSend(
+        _ send: @escaping @Sendable (URLRequest, Duration) async throws -> Data
+    ) -> @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse {
+        { request, timeout in
+            let data = try await send(request, timeout)
+            let (chunks, continuation) = AsyncThrowingStream<Data, any Error>.makeStream()
+            if data.isEmpty == false { continuation.yield(data) }
+            continuation.finish()
+            return StreamedHTTPResponse(contentType: nil, chunks: chunks)
+        }
     }
 }

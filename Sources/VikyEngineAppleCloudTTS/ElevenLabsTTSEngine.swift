@@ -67,6 +67,7 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
     private let voice: String
     private let inFlight = TTSRequestStream.InFlight()
     private let send: @Sendable (URLRequest, Duration) async throws -> Data
+    private let stream: @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
 
     /// - Parameters:
     ///   - apiKey: sent as `xi-api-key` — ElevenLabs does not use Bearer auth.
@@ -75,23 +76,33 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
     ///     when the request carries its own; if neither does, synthesis fails with `tts-no-voice`
     ///     rather than POSTing to `…/text-to-speech/` and getting an opaque 404.
     public init(apiKey: String, model: String, voice: String = "") {
-        self.init(apiKey: apiKey, model: model, voice: voice, send: STTHTTP.sender(for: .tts))
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, send: STTHTTP.sender(for: .tts),
+            stream: STTHTTP.streamSender(for: .tts))
     }
 
-    /// The same adapter with the network swapped out — the suite's seam, as on every other adapter.
     init(
         apiKey: String, model: String, voice: String,
         send: @escaping @Sendable (URLRequest, Duration) async throws -> Data
+    ) {
+        self.init(
+            apiKey: apiKey, model: model, voice: voice, send: send,
+            stream: CloudTTS.streamFromSend(send))
+    }
+
+    init(
+        apiKey: String, model: String, voice: String,
+        send: @escaping @Sendable (URLRequest, Duration) async throws -> Data,
+        stream: @escaping @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
     ) {
         self.apiKey = apiKey
         self.model = model
         self.voice = voice
         self.send = send
+        self.stream = stream
         capabilities = TTSCapabilities(
             voices: Self.voices.map(\.id),
-            streamingAudioOut: false,
-            // The documented default `output_format` is `mp3_44100_128`, and this adapter does not
-            // override it — the rate is in the format's own name.
+            streamingAudioOut: true,
             outputSampleRate: 44_100,
             supportsVoiceInstructions: Self.supportsVoiceInstructions,
             inputCharacterLimit: Self.inputCharacterLimit(forModel: model),
@@ -103,16 +114,19 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
     public func prepare() async throws(EngineFailure) {}
 
     public func synthesize(_ request: TTSRequest) -> AsyncThrowingStream<TTSChunk, Error> {
-        TTSRequestStream.wholeSynthesis(id: request.id, inFlight: inFlight) { try await run(request) }
+        TTSRequestStream.stream(id: request.id, inFlight: inFlight) { continuation in
+            try await run(request) { chunk in continuation.yield(chunk) }
+        }
     }
 
     public func cancel(_ id: TTSRequestID) async { inFlight.cancel(id) }
 
-    private func run(_ request: TTSRequest) async throws -> TTSChunk {
+    private func run(
+        _ request: TTSRequest, yield: @escaping @Sendable (TTSChunk) -> Void
+    ) async throws {
         guard apiKey.isEmpty == false else {
             throw CloudTTS.missingKey(provider: "ElevenLabs", adapter: "ElevenLabsTTSEngine")
         }
-        // No provider default: the ids are this account's, so there is nothing to fall back to.
         let voice = TTSRequestStream.voice(requested: request.voice, configured: voice, providerDefault: nil)
         guard voice.isEmpty == false else {
             throw CloudTTS.noVoice(
@@ -120,8 +134,6 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
                 detail: "its voice ids are account-specific, so there is no default to fall back to. "
                     + "Pick one from ElevenLabsTTSEngine.listVoices().")
         }
-        // The voice becomes a *path component*, so unlike every other adapter here its value steers
-        // the URL rather than riding inside a body.
         guard Self.steersTheURL(voice) == false else {
             throw CloudTTS.noVoice(
                 provider: "ElevenLabs",
@@ -134,9 +146,9 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
             detail: "for model \(model)")
 
         let urlRequest = try Self.speechRequest(apiKey: apiKey, model: model, voice: voice, text: text)
-        let data = try await send(urlRequest, STTHTTP.flatTimeout)
-        let decoded = try await AudioBytesDecoder.decode(data, fileExtension: "mp3", source: "ElevenLabs")
-        return TTSChunk(samples: decoded.samples, sampleRate: decoded.sampleRate)
+        let response = try await stream(urlRequest, STTHTTP.flatTimeout)
+        try await StreamingAudioDecoder.decode(
+            response.chunks, fileExtension: "mp3", source: "ElevenLabs", yield: yield)
     }
 
     // MARK: - Request composition
@@ -180,7 +192,8 @@ public struct ElevenLabsTTSEngine: TTSEngine, APIKeyVerifying, TTSVoiceListing {
             }
         }
         return try CloudTTS.jsonPOST(
-            url: synthesisBaseURL.appending(path: voice), headers: ["xi-api-key": apiKey],
+            url: synthesisBaseURL.appending(path: voice).appending(path: "stream"),
+            headers: ["xi-api-key": apiKey],
             body: Body(text: text, modelID: model), provider: "ElevenLabs")
     }
 
