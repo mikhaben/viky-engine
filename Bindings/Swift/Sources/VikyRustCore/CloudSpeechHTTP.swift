@@ -67,7 +67,9 @@ enum CloudSpeechHTTP {
             case 401, 403:
                 message = "\(endpoint) rejected the API key (HTTP \(status))"
             case 413:
-                message = "\(endpoint) rejected a \(requestBytes)-byte upload as too large (HTTP 413)"
+                message =
+                    "\(endpoint) rejected a \(requestBytes)-byte upload as too large (HTTP 413) — "
+                    + "its own ceiling is lower than the one this adapter enforces"
             case 415:
                 message = "\(endpoint) does not decode the container this upload was sent in (HTTP 415)"
             case 429:

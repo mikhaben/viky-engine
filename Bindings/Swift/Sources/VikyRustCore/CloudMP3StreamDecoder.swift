@@ -101,11 +101,16 @@ enum CloudMP3StreamDecoder {
         private var magicCookie: Data?
         private var primingToDrop: Int = 0
         private var validFrameLimit: Int?
+        private var expectedPacketCount: UInt64?
+        private var expectedAudioByteCount: UInt64?
         private var emittedValidFrames: Int = 0
         private var maxFrames: Int64 = 0
         private var receivedBytes: Int = 0
         private var pendingInput = Data()
         private var hasParsedInitial = false
+        private var parseFailureStatus: OSStatus?
+        private var parsedPacketCount: UInt64 = 0
+        private var parsedAudioByteCount: UInt64 = 0
         private var emitter: CloudStartBufferEmitter
         private var recordedFailure: EngineFailure?
         private var outputScratch: [Float] = []
@@ -148,6 +153,7 @@ enum CloudMP3StreamDecoder {
         func feed(_ data: Data) throws(EngineFailure) {
             guard data.isEmpty == false else { return }
             receivedBytes += data.count
+            guard parseFailureStatus == nil else { return }
             pendingInput.append(data)
             let threshold =
                 hasParsedInitial
@@ -178,23 +184,55 @@ enum CloudMP3StreamDecoder {
                     code: "tts-empty-audio",
                     message: "\(source) answered with an empty body where the synthesized audio should be")
             }
-            try parsePendingInput()
-            if converter != nil, recordedFailure == nil {
-                decodePackets([], isEOF: true)
+            if parseFailureStatus == nil {
+                try parsePendingInput()
+                if converter != nil, recordedFailure == nil {
+                    decodePackets([], isEOF: true)
+                }
             }
-            if let failure = recordedFailure { throw failure }
             if let tail = emitter.finish() { yield(tail) }
+            if let failure = recordedFailure { throw failure }
             guard emitter.totalEmittedFrames > 0 else {
-                if sourceFormat != nil {
+                if sourceFormat != nil, parseFailureStatus == nil {
                     throw Self.failure(
                         code: "tts-empty-audio",
                         message: "\(source) answered with a decodable mp3 container holding no "
                             + "audio (\(receivedBytes) bytes, 0 frames)")
                 }
+                let status = parseFailureStatus ?? kAudioFileStreamError_UnsupportedFileType
                 throw Self.failure(
                     code: "tts-decode-failed",
                     message: "\(source) answered with \(receivedBytes) bytes that are not decodable audio "
-                        + "(expected a mp3 container)")
+                        + "(expected a mp3 container)",
+                    underlying: "OSStatus \(status)")
+            }
+            try checkTruncation()
+        }
+
+        private func checkTruncation() throws(EngineFailure) {
+            if let validFrameLimit {
+                if emittedValidFrames < validFrameLimit {
+                    throw Self.failure(
+                        code: "tts-decode-failed",
+                        message: "\(source)'s audio stopped decoding \(emittedValidFrames) samples in — the "
+                            + "response is truncated or corrupt",
+                        underlying: "OSStatus -39 (expected \(validFrameLimit) frames, got \(emittedValidFrames))")
+                }
+                return
+            }
+            if let expectedPacketCount, parsedPacketCount < expectedPacketCount {
+                throw Self.failure(
+                    code: "tts-decode-failed",
+                    message: "\(source)'s audio stopped decoding \(emittedValidFrames) samples in — the "
+                        + "response is truncated or corrupt",
+                    underlying: "OSStatus -39 (expected \(expectedPacketCount) packets, got \(parsedPacketCount))")
+            }
+            if let expectedAudioByteCount, parsedAudioByteCount < expectedAudioByteCount {
+                throw Self.failure(
+                    code: "tts-decode-failed",
+                    message: "\(source)'s audio stopped decoding \(emittedValidFrames) samples in — the "
+                        + "response is truncated or corrupt",
+                    underlying: "OSStatus -39 (expected \(expectedAudioByteCount) bytes, got \(parsedAudioByteCount))")
             }
         }
 
@@ -220,10 +258,14 @@ enum CloudMP3StreamDecoder {
             }
             if let failure = recordedFailure { throw failure }
             guard status == noErr else {
+                if sourceFormat == nil, emitter.totalEmittedFrames == 0 {
+                    parseFailureStatus = status
+                    return
+                }
                 throw Self.failure(
                     code: "tts-decode-failed",
-                    message: "\(source) answered with \(receivedBytes) bytes that are not decodable audio "
-                        + "(expected a mp3 container)",
+                    message: "\(source)'s audio stopped decoding \(emittedValidFrames) samples in — the "
+                        + "response is truncated or corrupt",
                     underlying: "OSStatus \(status)")
             }
         }
@@ -254,6 +296,18 @@ enum CloudMP3StreamDecoder {
                 if AudioFileStreamGetProperty(streamID, propertyID, &size, &table) == noErr {
                     if table.mPrimingFrames > 0 { primingToDrop = Int(table.mPrimingFrames) }
                     if table.mNumberValidFrames > 0 { validFrameLimit = Int(table.mNumberValidFrames) }
+                }
+            case kAudioFileStreamProperty_AudioDataPacketCount:
+                var count: UInt64 = 0
+                var size = UInt32(MemoryLayout<UInt64>.size)
+                if AudioFileStreamGetProperty(streamID, propertyID, &size, &count) == noErr, count > 0 {
+                    expectedPacketCount = count
+                }
+            case kAudioFileStreamProperty_AudioDataByteCount:
+                var count: UInt64 = 0
+                var size = UInt32(MemoryLayout<UInt64>.size)
+                if AudioFileStreamGetProperty(streamID, propertyID, &size, &count) == noErr, count > 0 {
+                    expectedAudioByteCount = count
                 }
             case kAudioFileStreamProperty_ReadyToProducePackets:
                 prepareConverterIfNeeded()
@@ -336,6 +390,8 @@ enum CloudMP3StreamDecoder {
                     packets.append(QueuedPacket(data: packetData, description: desc))
                 }
             }
+            parsedPacketCount += UInt64(packets.count)
+            parsedAudioByteCount += UInt64(numberBytes)
             decodePackets(packets, isEOF: false)
         }
 

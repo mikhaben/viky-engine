@@ -145,6 +145,83 @@ struct StreamingSpeechDecoderTests {
         }
     }
 
+    @Test func undecodableStreamMatchesAudioBytesDecoderErrorContract() async throws {
+        let bodies = [
+            Data("<html>captive portal</html>".utf8),
+            Data(("<html>" + String(repeating: "proxy error ", count: 1_000) + "</html>").utf8),
+        ]
+        for body in bodies {
+            var wholeFailure: EngineFailure?
+            do {
+                _ = try await AudioBytesDecoder.decode(body, fileExtension: "mp3", source: "OpenAI")
+                Issue.record("AudioBytesDecoder accepted undecodable body")
+            } catch let failure as EngineFailure {
+                wholeFailure = failure
+            }
+            let expected = try #require(wholeFailure)
+
+            var streamFailure: EngineFailure?
+            do {
+                try await StreamingAudioDecoder.decode(
+                    byteStream(body, chunkSize: 1_024), fileExtension: "mp3", source: "OpenAI"
+                ) { _ in }
+                Issue.record("StreamingAudioDecoder accepted undecodable body")
+            } catch let failure as EngineFailure {
+                streamFailure = failure
+            }
+            let actual = try #require(streamFailure)
+
+            #expect(actual.code == expected.code)
+            #expect(actual.message == expected.message)
+            #expect(actual.underlying?.isEmpty == false)
+        }
+    }
+
+    @Test func truncatedXingMP3FailsAfterYieldingPlayedAudioMatchingWholeFileErrorContract() async throws {
+        var verifiedTruncations = 0
+        for clip in MP3XingFixtures.all {
+            for cut in [2_500, clip.data.count / 2, clip.data.count - 50] {
+                let truncated = Data(clip.data.prefix(cut))
+                var wholeFailure: EngineFailure?
+                do {
+                    _ = try await AudioBytesDecoder.decode(truncated, fileExtension: "mp3", source: "OpenAI")
+                } catch let failure as EngineFailure {
+                    wholeFailure = failure
+                }
+
+                let collected = Mutex<[TTSChunk]>([])
+                var streamFailure: EngineFailure?
+                do {
+                    try await StreamingAudioDecoder.decode(
+                        byteStream(truncated, chunkSize: 512), fileExtension: "mp3", source: "OpenAI",
+                        startBufferSeconds: 0.05, chunkSeconds: 0.05
+                    ) { chunk in
+                        collected.withLock { $0.append(chunk) }
+                    }
+                } catch let failure as EngineFailure {
+                    streamFailure = failure
+                }
+
+                if let expected = wholeFailure {
+                    verifiedTruncations += 1
+                    #expect(expected.code == "tts-decode-failed")
+                    let actual = try #require(streamFailure, "\(clip.name) cut=\(cut) succeeded instead of failing")
+                    let played = collected.withLock { $0 }.reduce(0) { $0 + $1.samples.count }
+                    #expect(played > 0)
+                    #expect(actual.code == expected.code)
+                    #expect(
+                        actual.message
+                            == "OpenAI's audio stopped decoding \(played) samples in — the response is truncated or corrupt"
+                    )
+                    #expect(actual.underlying?.isEmpty == false)
+                } else {
+                    #expect(streamFailure == nil, "\(clip.name) cut=\(cut) failed when AudioBytesDecoder succeeded")
+                }
+            }
+        }
+        #expect(verifiedTruncations >= 8)
+    }
+
     @Test(arguments: [3, 19, 1024])
     func googleSSEStreamMatchesPCMDecodeAcrossOddByteSplits(chunkSize: Int) async throws {
         let sampleCount = 9_600

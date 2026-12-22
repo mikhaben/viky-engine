@@ -2,6 +2,7 @@ import Foundation
 import Network
 import Synchronization
 import Testing
+import VikyEngineAppleSupport
 import VikyEngineAppleTTSSupport
 import VikyEngineCore
 
@@ -312,6 +313,40 @@ struct SpeechCloudTests {
         #expect(await ticket.ended().reason == .finished)
         #expect(await output.recordedSamples.count == firstFrames + secondFrames)
         await session.shutdown()
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func empty413MatchesSTTHTTPErrorMessageCodeAndDetail() async throws {
+        let server = try LocalSpeechServer { _, writer in
+            writer.sendAndDrop(
+                Data("HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+        }
+        defer { server.stop() }
+        let url = try await server.start()
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = Data(repeating: 0x61, count: 1_234)
+
+        var baselineFailure: EngineFailure?
+        do {
+            _ = try await STTHTTP.sendOnce(request, timeout: .seconds(5), module: .tts)
+        } catch let failure as EngineFailure {
+            baselineFailure = failure
+        }
+        let expected = try #require(baselineFailure)
+
+        var streamFailure: EngineFailure?
+        do {
+            _ = try await CloudSpeechHTTP.streamOnce(request, timeout: .seconds(5))
+        } catch let failure as EngineFailure {
+            streamFailure = failure
+        }
+        let actual = try #require(streamFailure)
+
+        #expect(actual.code == expected.code)
+        #expect(actual.message == expected.message)
+        #expect(actual.underlying == expected.underlying)
     }
 
     private static func pcmBytes(frames: Int) -> Data {
