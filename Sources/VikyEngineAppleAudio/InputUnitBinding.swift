@@ -16,6 +16,7 @@ struct InputDeviceReader: Sendable {
     let kind: @Sendable (AudioDeviceID) -> InputDeviceKind
     let isBluetooth: @Sendable (AudioDeviceID) -> Bool
     var isCutOff: @Sendable (_ uid: String) -> Bool = { _ in false }
+    var rawDefaultInputID: (@Sendable () -> AudioDeviceID?)? = nil
 
     static let coreAudio = InputDeviceReader(
         inputUID: { AudioDeviceCatalog.inputDeviceUID($0) },
@@ -23,7 +24,8 @@ struct InputDeviceReader: Sendable {
         defaultInputID: { AudioDeviceCatalog.defaultInputDeviceID() },
         kind: { AudioDeviceCatalog.inputKind($0) },
         isBluetooth: { AudioDeviceCatalog.isBluetooth($0) },
-        isCutOff: { BuiltInMicrophone.isCutOff($0) })
+        isCutOff: { BuiltInMicrophone.isCutOff($0) },
+        rawDefaultInputID: { AudioDeviceCatalog.systemDefaultInputID() })
 
     func microphoneUID(_ id: AudioDeviceID) -> String? {
         if case .aggregate(let soleInputUID) = kind(id) { return soleInputUID }

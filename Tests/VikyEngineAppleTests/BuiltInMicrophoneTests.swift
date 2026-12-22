@@ -235,6 +235,43 @@ struct BuiltInMicrophoneTests {
         lid.monitor.observe {}()
         #expect(lid.listens == 2)
     }
+
+    @Test(
+        "a per-packet device check reads the lid state at most once",
+        arguments: [AudioDeviceSelection.systemDefault, builtInPin], [false, true])
+    func deviceCheckReadsLidAtMostOnce(selection: AudioDeviceSelection, closed: Bool) {
+        if closed { lid.close() } else { lid.open() }
+        for hasDesk in [false, true] {
+            let lidReads = Mutex(0)
+            let reader = InputDeviceReader(
+                inputUID: { [builtInID: builtIn.id, deskID: desk.id][$0] },
+                deviceID: { [builtIn.id: builtInID, desk.id: deskID][$0] },
+                defaultInputID: {
+                    if hasDesk && lid.isClosed { return deskID }
+                    return builtInID
+                },
+                kind: { _ in .device },
+                isBluetooth: { _ in false },
+                isCutOff: { uid in
+                    guard uid == builtIn.id else { return false }
+                    lidReads.withLock { $0 += 1 }
+                    return lid.isClosed
+                },
+                rawDefaultInputID: { builtInID })
+            let wired = hasDesk ? [builtInID, deskID] : [builtInID]
+
+            let bound = AudioDeviceCatalog.isInputStillBound(
+                builtInID, uid: builtIn.id, selection: selection, devices: reader, wiredInputs: { wired })
+            #expect(bound == !(closed && hasDesk))
+            #expect(lidReads.withLock { $0 } <= 1)
+
+            lidReads.withLock { $0 = 0 }
+            let deskBound = AudioDeviceCatalog.isInputStillBound(
+                deskID, uid: desk.id, selection: selection, devices: reader, wiredInputs: { wired })
+            #expect(deskBound == (selection != .systemDefault || (closed && hasDesk)))
+            #expect(lidReads.withLock { $0 } <= 1)
+        }
+    }
 }
 
 private final class ScriptedLid: Sendable {

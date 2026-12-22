@@ -77,10 +77,12 @@ final class LidMonitor: Sendable {
 }
 
 private enum PowerRootDomain {
+    private static let rootDomain: io_service_t = IOServiceGetMatchingService(
+        kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+
     static var lidIsClosed: Bool {
-        let domain = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        let domain = rootDomain
         guard domain != IO_OBJECT_NULL else { return false }
-        defer { IOObjectRelease(domain) }
         let state = IORegistryEntryCreateCFProperty(domain, "AppleClamshellState" as CFString, kCFAllocatorDefault, 0)
         return state?.takeRetainedValue() as? Bool ?? false
     }
