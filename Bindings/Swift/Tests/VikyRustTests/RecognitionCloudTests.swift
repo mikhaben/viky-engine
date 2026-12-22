@@ -216,13 +216,20 @@ struct RecognitionCloudTests {
         _ = try await results(of: batchEngine.transcribe(.samples(samples, sampleRate: 16_000)))
         let batch = try extractUploadedFile(from: try #require(batchScript.requests.first))
 
-        let encoder = ProgressiveAACEncoder(
-            sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000, directory: directory)
+        let tempBefore = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        let encoder = ProgressiveAACEncoder(sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000)
         for start in stride(from: 0, to: samples.count, by: 1_600) {
             encoder.append(Array(samples[start..<min(start + 1_600, samples.count)]))
         }
+        try await Task.sleep(for: .milliseconds(150))
+        let tempDuring = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        #expect(tempDuring.subtracting(tempBefore).filter { $0.hasSuffix(".m4a") }.isEmpty)
         let progressive = try #require(await encoder.finish(expectedSamples: samples.count))
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        let tempAfter = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        #expect(tempAfter.subtracting(tempBefore).filter { $0.hasSuffix(".m4a") }.isEmpty)
 
         let batchPCM = try decodeM4A(batch, in: directory)
         let progressivePCM = try decodeM4A(progressive, in: directory)
@@ -234,18 +241,18 @@ struct RecognitionCloudTests {
     @Test(.timeLimit(.minutes(1)))
     func cancelledProgressiveAACLeavesNoTemporaryFileBehind() async throws {
         let samples = tone(160_000)
-        let directory = FileManager.default.temporaryDirectory.appending(path: "viky-aac-cancel-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let tempBefore = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
 
-        let encoder = ProgressiveAACEncoder(
-            sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000, directory: directory)
+        let encoder = ProgressiveAACEncoder(sampleRate: 16_000, maxSinglePartSamples: 600 * 16_000)
         for start in stride(from: 0, to: samples.count, by: 1_600) {
             encoder.append(Array(samples[start..<min(start + 1_600, samples.count)]))
         }
         encoder.cancel()
         _ = await encoder.finish(expectedSamples: samples.count)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        let tempAfter = Set(
+            (try? FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)) ?? [])
+        #expect(tempAfter.subtracting(tempBefore).filter { $0.hasSuffix(".m4a") }.isEmpty)
     }
 
     @Test(.timeLimit(.minutes(1)))

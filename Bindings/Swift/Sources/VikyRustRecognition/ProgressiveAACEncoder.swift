@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Foundation
 import Synchronization
 import VikyEngineCore
@@ -6,7 +7,7 @@ import VikyRustCore
 
 final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable {
     private static let outputSampleRate: Double = SampleClock.sampleRate
-    private static let bitRate = 32_000
+    private static let bitRate: UInt32 = 32_000
     private static let chunkFrames: AVAudioFrameCount = 4_096
     private static let compressionFloorSeconds: Double = 5.0
     private static let compressionFloorBytes = 200 * 1024
@@ -26,7 +27,6 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
     private let sampleRate: Double
     private let minSamples: Int
     private let maxSinglePartSamples: Int
-    private let directory: URL
     private let injectFailure: Bool
     private let control: Mutex<Control>
     private let worker: Task<Data?, Never>
@@ -34,7 +34,6 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
 
     init(
         sampleRate: Double, maxSinglePartSamples: Int,
-        directory: URL = FileManager.default.temporaryDirectory,
         injectFailure: Bool = false
     ) {
         self.sampleRate = sampleRate
@@ -42,7 +41,6 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
         let minByBytes = (Self.compressionFloorBytes - Self.wavHeaderBytes + 1) / 2
         self.minSamples = max(minByTime, minByBytes)
         self.maxSinglePartSamples = maxSinglePartSamples
-        self.directory = directory
         self.injectFailure = injectFailure
 
         let (stream, continuation) = AsyncStream<Command>.makeStream()
@@ -52,7 +50,7 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
         self.worker = Task(priority: .utility) {
             await Self.runWorker(
                 stream: stream, sampleRate: sampleRate, minSamples: minSamples,
-                maxSinglePartSamples: maxSamples, directory: directory, injectFailure: injectFailure)
+                maxSinglePartSamples: maxSamples, injectFailure: injectFailure)
         }
     }
 
@@ -116,9 +114,9 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
 
     private static func runWorker(
         stream: AsyncStream<Command>, sampleRate: Double, minSamples: Int,
-        maxSinglePartSamples: Int, directory: URL, injectFailure: Bool
+        maxSinglePartSamples: Int, injectFailure: Bool
     ) async -> Data? {
-        var writer: IncrementalWriter?
+        var writer: InMemoryAACWriter?
         var pending: [Float] = []
         var totalBuffered = 0
         var failed = false
@@ -143,7 +141,7 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
                 if writer == nil {
                     do {
                         if injectFailure { throw IncrementalError.injected }
-                        writer = try IncrementalWriter(sampleRate: sampleRate, directory: directory)
+                        writer = try InMemoryAACWriter(sampleRate: sampleRate)
                     } catch {
                         failed = true
                         pending.removeAll(keepingCapacity: false)
@@ -176,59 +174,172 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
     private enum IncrementalError: Error {
         case invalidFormat
         case conversionFailed
+        case audioFileFailed(OSStatus)
         case injected
     }
 
-    private struct IncrementalWriter {
-        private let url: URL
-        private var file: AVAudioFile?
-        private let inputFormat: AVAudioFormat
+    private final class MemorySink {
+        var data = Data()
+
+        init() {
+            data.reserveCapacity(65_536)
+        }
+    }
+
+    private struct InMemoryAACWriter {
+        private let sink: MemorySink
+        private var audioFile: AudioFileID?
+        private var extFile: ExtAudioFileRef?
         private let converter: AVAudioConverter?
-        private let inputBuffer: AVAudioPCMBuffer
+        private let inputBuffer: AVAudioPCMBuffer?
         private let outputBuffer: AVAudioPCMBuffer?
 
-        init(sampleRate: Double, directory: URL) throws {
-            let url = directory.appending(path: "\(UUID().uuidString)-progressive-upload.m4a")
-            let settings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: ProgressiveAACEncoder.outputSampleRate,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: ProgressiveAACEncoder.bitRate,
-            ]
-            let file = try AVAudioFile(forWriting: url, settings: settings)
-            guard
-                let inputFormat = AVAudioFormat(
-                    commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
-                let inputBuffer = AVAudioPCMBuffer(
-                    pcmFormat: inputFormat, frameCapacity: ProgressiveAACEncoder.chunkFrames)
-            else {
-                try? FileManager.default.removeItem(at: url)
-                throw IncrementalError.invalidFormat
+        init(sampleRate: Double) throws {
+            let sink = MemorySink()
+            var outputASBD = AudioStreamBasicDescription(
+                mSampleRate: ProgressiveAACEncoder.outputSampleRate,
+                mFormatID: kAudioFormatMPEG4AAC,
+                mFormatFlags: 0,
+                mBytesPerPacket: 0,
+                mFramesPerPacket: 1_024,
+                mBytesPerFrame: 0,
+                mChannelsPerFrame: 1,
+                mBitsPerChannel: 0,
+                mReserved: 0)
+            var audioFileID: AudioFileID?
+            let openStatus = AudioFileInitializeWithCallbacks(
+                Unmanaged.passUnretained(sink).toOpaque(),
+                { clientData, inPosition, requestCount, buffer, actualCount in
+                    let storage = Unmanaged<MemorySink>.fromOpaque(clientData).takeUnretainedValue()
+                    let start = Int(inPosition)
+                    guard start >= 0, start <= storage.data.count else {
+                        actualCount.pointee = 0
+                        return kAudioFilePositionError
+                    }
+                    let available = min(Int(requestCount), storage.data.count - start)
+                    if available > 0 {
+                        storage.data.copyBytes(
+                            to: buffer.assumingMemoryBound(to: UInt8.self), from: start..<(start + available))
+                    }
+                    actualCount.pointee = UInt32(available)
+                    return noErr
+                },
+                { clientData, inPosition, requestCount, buffer, actualCount in
+                    let storage = Unmanaged<MemorySink>.fromOpaque(clientData).takeUnretainedValue()
+                    let start = Int(inPosition)
+                    let length = Int(requestCount)
+                    guard start >= 0, length >= 0 else {
+                        actualCount.pointee = 0
+                        return kAudioFilePositionError
+                    }
+                    if start == storage.data.count {
+                        storage.data.append(buffer.assumingMemoryBound(to: UInt8.self), count: length)
+                    } else {
+                        let end = start + length
+                        if end > storage.data.count {
+                            storage.data.append(Data(count: end - storage.data.count))
+                        }
+                        storage.data.replaceSubrange(
+                            start..<end, with: UnsafeRawBufferPointer(start: buffer, count: length))
+                    }
+                    actualCount.pointee = requestCount
+                    return noErr
+                },
+                { clientData in
+                    Int64(Unmanaged<MemorySink>.fromOpaque(clientData).takeUnretainedValue().data.count)
+                },
+                { clientData, inSize in
+                    let storage = Unmanaged<MemorySink>.fromOpaque(clientData).takeUnretainedValue()
+                    let targetSize = Int(inSize)
+                    guard targetSize >= 0 else { return kAudioFilePositionError }
+                    if targetSize < storage.data.count {
+                        storage.data.removeSubrange(targetSize..<storage.data.count)
+                    } else if targetSize > storage.data.count {
+                        storage.data.append(Data(count: targetSize - storage.data.count))
+                    }
+                    return noErr
+                },
+                kAudioFileM4AType,
+                &outputASBD,
+                [],
+                &audioFileID)
+            guard openStatus == noErr, let audioFileID else {
+                throw IncrementalError.audioFileFailed(openStatus)
             }
-            let directWrite =
-                file.processingFormat.sampleRate == inputFormat.sampleRate
-                && file.processingFormat.channelCount == 1
-                && file.processingFormat.commonFormat == .pcmFormatFloat32
-                && !file.processingFormat.isInterleaved
+
+            var extFileRef: ExtAudioFileRef?
+            let wrapStatus = ExtAudioFileWrapAudioFileID(audioFileID, true, &extFileRef)
+            guard wrapStatus == noErr, let extFileRef else {
+                AudioFileClose(audioFileID)
+                throw IncrementalError.audioFileFailed(wrapStatus)
+            }
+
+            var clientASBD = AudioStreamBasicDescription(
+                mSampleRate: ProgressiveAACEncoder.outputSampleRate,
+                mFormatID: kAudioFormatLinearPCM,
+                mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+                mBytesPerPacket: 4,
+                mFramesPerPacket: 1,
+                mBytesPerFrame: 4,
+                mChannelsPerFrame: 1,
+                mBitsPerChannel: 32,
+                mReserved: 0)
+            let clientStatus = ExtAudioFileSetProperty(
+                extFileRef, kExtAudioFileProperty_ClientDataFormat,
+                UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &clientASBD)
+            guard clientStatus == noErr else {
+                ExtAudioFileDispose(extFileRef)
+                AudioFileClose(audioFileID)
+                throw IncrementalError.audioFileFailed(clientStatus)
+            }
+
+            var audioConverter: AudioConverterRef?
+            var converterSize = UInt32(MemoryLayout<AudioConverterRef?>.size)
+            if ExtAudioFileGetProperty(
+                extFileRef, kExtAudioFileProperty_AudioConverter, &converterSize, &audioConverter
+            ) == noErr, let audioConverter {
+                var bitRate = ProgressiveAACEncoder.bitRate
+                let rateStatus = AudioConverterSetProperty(
+                    audioConverter, kAudioConverterEncodeBitRate, UInt32(MemoryLayout<UInt32>.size), &bitRate)
+                guard rateStatus == noErr else {
+                    ExtAudioFileDispose(extFileRef)
+                    AudioFileClose(audioFileID)
+                    throw IncrementalError.audioFileFailed(rateStatus)
+                }
+            }
+
             let converter: AVAudioConverter?
+            let inputBuffer: AVAudioPCMBuffer?
             let outputBuffer: AVAudioPCMBuffer?
-            if directWrite {
+            if sampleRate == ProgressiveAACEncoder.outputSampleRate {
                 converter = nil
+                inputBuffer = nil
                 outputBuffer = nil
             } else {
-                guard let createdConverter = AVAudioConverter(from: inputFormat, to: file.processingFormat),
+                guard
+                    let inputFormat = AVAudioFormat(
+                        commonFormat: .pcmFormatFloat32, sampleRate: sampleRate, channels: 1, interleaved: false),
+                    let targetFormat = AVAudioFormat(
+                        commonFormat: .pcmFormatFloat32, sampleRate: ProgressiveAACEncoder.outputSampleRate,
+                        channels: 1, interleaved: false),
+                    let createdConverter = AVAudioConverter(from: inputFormat, to: targetFormat),
+                    let createdInput = AVAudioPCMBuffer(
+                        pcmFormat: inputFormat, frameCapacity: ProgressiveAACEncoder.chunkFrames),
                     let createdOutput = AVAudioPCMBuffer(
-                        pcmFormat: file.processingFormat, frameCapacity: ProgressiveAACEncoder.chunkFrames)
+                        pcmFormat: targetFormat, frameCapacity: ProgressiveAACEncoder.chunkFrames)
                 else {
-                    try? FileManager.default.removeItem(at: url)
+                    ExtAudioFileDispose(extFileRef)
+                    AudioFileClose(audioFileID)
                     throw IncrementalError.invalidFormat
                 }
                 converter = createdConverter
+                inputBuffer = createdInput
                 outputBuffer = createdOutput
             }
-            self.url = url
-            self.file = file
-            self.inputFormat = inputFormat
+
+            self.sink = sink
+            self.audioFile = audioFileID
+            self.extFile = extFileRef
             self.converter = converter
             self.inputBuffer = inputBuffer
             self.outputBuffer = outputBuffer
@@ -246,10 +357,6 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
         }
 
         mutating func finish(remaining: [Float]) throws -> Data {
-            defer {
-                file = nil
-                try? FileManager.default.removeItem(at: url)
-            }
             let blockSize = Int(ProgressiveAACEncoder.chunkFrames)
             var offset = 0
             while offset < remaining.count {
@@ -258,29 +365,54 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
                 try writeSlice(remaining, offset: offset, count: count)
                 offset += count
             }
-            if let converter, let outputBuffer, let file {
-                try flushConverter(converter, into: outputBuffer, file: file)
+            if let converter, let outputBuffer {
+                try flushConverter(converter, into: outputBuffer)
             }
-            file = nil
-            return try Data(contentsOf: url)
+            try closeHandles()
+            return sink.data
         }
 
         mutating func discard() {
-            file = nil
-            try? FileManager.default.removeItem(at: url)
+            if let extFile {
+                ExtAudioFileDispose(extFile)
+                self.extFile = nil
+            }
+            if let audioFile {
+                AudioFileClose(audioFile)
+                self.audioFile = nil
+            }
+            sink.data.removeAll(keepingCapacity: false)
+        }
+
+        private mutating func closeHandles() throws {
+            if let extFile {
+                self.extFile = nil
+                let status = ExtAudioFileDispose(extFile)
+                if status != noErr {
+                    if let audioFile {
+                        self.audioFile = nil
+                        AudioFileClose(audioFile)
+                    }
+                    throw IncrementalError.audioFileFailed(status)
+                }
+            }
+            if let audioFile {
+                self.audioFile = nil
+                let status = AudioFileClose(audioFile)
+                if status != noErr { throw IncrementalError.audioFileFailed(status) }
+            }
         }
 
         private func writeSlice(_ samples: [Float], offset: Int, count: Int) throws {
-            guard let file else { throw IncrementalError.conversionFailed }
+            guard let converter, let inputBuffer, let outputBuffer else {
+                try writePCM(samples, offset: offset, count: count)
+                return
+            }
             inputBuffer.frameLength = AVAudioFrameCount(count)
             guard let channel = inputBuffer.floatChannelData?[0] else { throw IncrementalError.invalidFormat }
             samples.withUnsafeBufferPointer { source in
                 guard let base = source.baseAddress else { return }
                 channel.update(from: base + offset, count: count)
-            }
-            guard let converter, let outputBuffer else {
-                try file.write(from: inputBuffer)
-                return
             }
             let feed = OneShotFeed(buffer: inputBuffer)
             let inputBlock: AVAudioConverterInputBlock = { _, status in feed.next(status) }
@@ -288,7 +420,7 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
                 outputBuffer.frameLength = 0
                 var error: NSError?
                 switch converter.convert(to: outputBuffer, error: &error, withInputFrom: inputBlock) {
-                case .haveData: try file.write(from: outputBuffer)
+                case .haveData: try writePCMBuffer(outputBuffer)
                 case .inputRanDry: return
                 case .endOfStream: return
                 case .error: throw error ?? IncrementalError.conversionFailed
@@ -297,9 +429,7 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
             }
         }
 
-        private func flushConverter(
-            _ converter: AVAudioConverter, into outputBuffer: AVAudioPCMBuffer, file: AVAudioFile
-        ) throws {
+        private func flushConverter(_ converter: AVAudioConverter, into outputBuffer: AVAudioPCMBuffer) throws {
             let endBlock: AVAudioConverterInputBlock = { _, status in
                 status.pointee = .endOfStream
                 return nil
@@ -308,13 +438,44 @@ final class ProgressiveAACEncoder: ProgressiveUploadEncoder, @unchecked Sendable
                 outputBuffer.frameLength = 0
                 var error: NSError?
                 switch converter.convert(to: outputBuffer, error: &error, withInputFrom: endBlock) {
-                case .haveData: try file.write(from: outputBuffer)
+                case .haveData: try writePCMBuffer(outputBuffer)
                 case .inputRanDry: continue
                 case .endOfStream: return
                 case .error: throw error ?? IncrementalError.conversionFailed
                 @unknown default: throw IncrementalError.conversionFailed
                 }
             }
+        }
+
+        private func writePCM(_ samples: [Float], offset: Int, count: Int) throws {
+            guard let extFile else { throw IncrementalError.conversionFailed }
+            let status = samples.withUnsafeBufferPointer { source -> OSStatus in
+                guard let base = source.baseAddress else { return noErr }
+                var bufferList = AudioBufferList(
+                    mNumberBuffers: 1,
+                    mBuffers: AudioBuffer(
+                        mNumberChannels: 1,
+                        mDataByteSize: UInt32(count * MemoryLayout<Float>.stride),
+                        mData: UnsafeMutableRawPointer(mutating: base + offset)))
+                return ExtAudioFileWrite(extFile, UInt32(count), &bufferList)
+            }
+            guard status == noErr else { throw IncrementalError.audioFileFailed(status) }
+        }
+
+        private func writePCMBuffer(_ buffer: AVAudioPCMBuffer) throws {
+            guard let extFile, let channel = buffer.floatChannelData?[0] else {
+                throw IncrementalError.conversionFailed
+            }
+            let frames = buffer.frameLength
+            guard frames > 0 else { return }
+            var bufferList = AudioBufferList(
+                mNumberBuffers: 1,
+                mBuffers: AudioBuffer(
+                    mNumberChannels: 1,
+                    mDataByteSize: frames * UInt32(MemoryLayout<Float>.stride),
+                    mData: UnsafeMutableRawPointer(channel)))
+            let status = ExtAudioFileWrite(extFile, frames, &bufferList)
+            guard status == noErr else { throw IncrementalError.audioFileFailed(status) }
         }
     }
 
