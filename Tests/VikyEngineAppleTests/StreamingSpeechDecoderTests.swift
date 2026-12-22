@@ -187,6 +187,32 @@ struct StreamingSpeechDecoderTests {
         #expect(maxDiff < 1e-6)
     }
 
+    @Test func googleSSELargeSingleEventDecodesInLinearTime() async throws {
+        let frames = 24_000 * 60
+        let raw = Data(count: frames * 2)
+        let sse =
+            "event: step.delta\r\n"
+            + "data: {\"event_type\":\"step.delta\",\"delta\":{\"type\":\"audio\","
+            + "\"mime_type\":\"audio/l16;rate=24000\",\"data\":\"\(raw.base64EncodedString())\"}}\r\n\r\n"
+            + "data: [DONE]\r\n\r\n"
+        let payload = Data(sse.utf8)
+
+        let totalSamples = Mutex(0)
+        let start = ContinuousClock.now
+        try await GoogleSSEAudioDecoder.decode(
+            byteStream(payload, chunkSize: 16_384),
+            contentType: "text/event-stream",
+            decodeJSONFallback: { _ in
+                Issue.record("SSE stream fell back to JSON")
+                return TTSChunk(samples: [], sampleRate: 24_000)
+            },
+            yield: { chunk in totalSamples.withLock { $0 += chunk.samples.count } })
+        let elapsed = ContinuousClock.now - start
+
+        #expect(totalSamples.withLock { $0 } == frames)
+        #expect(elapsed < .seconds(1))
+    }
+
     @Test func utteranceAssemblerRequestsResumeRampOnlyAfterAnUnderrun() {
         var assembler = UtteranceAssembler(sampleRate: 24_000, coalesceSeconds: 0.1)
         let block = [Float](repeating: 0.5, count: 2_400)

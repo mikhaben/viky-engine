@@ -100,6 +100,7 @@ enum CloudGoogleSSEDecoder {
         private let yield: @Sendable (TTSChunk) -> Void
         private var emitter: CloudStartBufferEmitter
         private var lineBuffer = Data()
+        private var readOffset = 0
         private var dataLines: [String] = []
         private var stickyMime = ""
         private var stickySampleRate: Int?
@@ -122,22 +123,35 @@ enum CloudGoogleSSEDecoder {
         }
 
         mutating func feed(_ chunk: Data) async throws {
+            let searchStart = lineBuffer.count
             lineBuffer.append(chunk)
-            while let newline = lineBuffer.firstIndex(of: 0x0A) {
-                var lineBytes = lineBuffer[..<newline]
+            var scan = lineBuffer.index(lineBuffer.startIndex, offsetBy: max(readOffset, searchStart))
+            while let newline = lineBuffer[scan...].firstIndex(of: 0x0A) {
+                let lineStart = lineBuffer.index(lineBuffer.startIndex, offsetBy: readOffset)
+                var lineBytes = lineBuffer[lineStart..<newline]
                 if lineBytes.last == 0x0D { lineBytes = lineBytes.dropLast() }
                 let line = String(decoding: lineBytes, as: UTF8.self)
-                lineBuffer.removeSubrange(...newline)
+                readOffset = lineBuffer.distance(from: lineBuffer.startIndex, to: newline) + 1
+                scan = lineBuffer.index(after: newline)
                 try await processLine(line)
+            }
+            if readOffset == lineBuffer.count {
+                lineBuffer.removeAll(keepingCapacity: true)
+                readOffset = 0
+            } else if readOffset >= 65_536 && readOffset * 2 >= lineBuffer.count {
+                lineBuffer.removeFirst(readOffset)
+                readOffset = 0
             }
         }
 
         mutating func finish(decodeJSONFallback: @Sendable (Data) async throws -> TTSChunk) async throws {
-            if lineBuffer.isEmpty == false {
-                var tail = lineBuffer[...]
+            if readOffset < lineBuffer.count {
+                let start = lineBuffer.index(lineBuffer.startIndex, offsetBy: readOffset)
+                var tail = lineBuffer[start...]
                 if tail.last == 0x0D { tail = tail.dropLast() }
                 let line = String(decoding: tail, as: UTF8.self)
                 lineBuffer.removeAll(keepingCapacity: false)
+                readOffset = 0
                 try await processLine(line)
             }
             try await flushEvent()
