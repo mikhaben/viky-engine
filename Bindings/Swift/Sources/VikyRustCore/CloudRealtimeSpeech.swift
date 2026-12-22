@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VikyEngineAppleSupport
 import VikyEngineCore
 import os
@@ -547,16 +548,23 @@ enum CloudRealtimeSpeech {
             closing connection: RealtimeConnection,
             operation: @escaping @Sendable () async throws -> T
         ) async throws -> T {
-            try await withThrowingTaskGroup(of: T.self) { group in
-                group.addTask { try await operation() }
-                group.addTask {
-                    try await Task.sleep(for: duration)
-                    await connection.close()
-                    throw TimeoutError()
+            let timedOut = Mutex(false)
+            do {
+                return try await withThrowingTaskGroup(of: T.self) { group in
+                    group.addTask { try await operation() }
+                    group.addTask {
+                        try await Task.sleep(for: duration)
+                        timedOut.withLock { $0 = true }
+                        await connection.close()
+                        throw TimeoutError()
+                    }
+                    defer { group.cancelAll() }
+                    guard let result = try await group.next() else { throw TimeoutError() }
+                    return result
                 }
-                defer { group.cancelAll() }
-                guard let result = try await group.next() else { throw TimeoutError() }
-                return result
+            } catch {
+                if timedOut.withLock({ $0 }) { throw TimeoutError() }
+                throw error
             }
         }
 
