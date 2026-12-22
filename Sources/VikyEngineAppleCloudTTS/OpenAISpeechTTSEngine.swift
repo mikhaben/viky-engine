@@ -36,6 +36,29 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
         TTSVoiceOption(id: "verse", displayName: "Verse"),
     ]
 
+    public static let realtimeVoices: [TTSVoiceOption] = [
+        TTSVoiceOption(id: "marin", displayName: "Marin", note: "Recommended for gpt-realtime-2.1-mini"),
+        TTSVoiceOption(id: "cedar", displayName: "Cedar", note: "Recommended for gpt-realtime-2.1-mini"),
+        TTSVoiceOption(id: "alloy", displayName: "Alloy"),
+        TTSVoiceOption(id: "ash", displayName: "Ash"),
+        TTSVoiceOption(id: "ballad", displayName: "Ballad"),
+        TTSVoiceOption(id: "coral", displayName: "Coral"),
+        TTSVoiceOption(id: "echo", displayName: "Echo"),
+        TTSVoiceOption(id: "sage", displayName: "Sage"),
+        TTSVoiceOption(id: "shimmer", displayName: "Shimmer"),
+        TTSVoiceOption(id: "verse", displayName: "Verse"),
+    ]
+
+    public static func isRealtimeModel(_ model: String) -> Bool {
+        OpenAIRealtimeSpeech.isRealtimeModel(model)
+    }
+
+    public static func voices(forModel model: String) -> [TTSVoiceOption] {
+        isRealtimeModel(model) ? realtimeVoices : voices
+    }
+
+    public static let realtimeInputCharacterLimit = OpenAIRealtimeSpeech.inputCharacterLimit
+
     /// The voice a request with none falls back to: OpenAI's own reference example uses `alloy`,
     /// and it is available on every speech model rather than only the steerable one.
     public static let defaultVoice = "alloy"
@@ -64,6 +87,9 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
     private let style: String?
     private let inFlight = TTSRequestStream.InFlight()
     private let stream: @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
+    private let connectRealtime: @Sendable (URLRequest) -> RealtimeConnection
+    private let realtimeTimeout: Duration
+    private let onTranscriptMismatch: (@Sendable (OpenAIRealtimeTranscriptMismatch) -> Void)?
 
     /// - Parameters:
     ///   - apiKey: sent as `Authorization: Bearer`.
@@ -77,7 +103,10 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
     public init(apiKey: String, model: String, voice: String = defaultVoice, style: String? = nil) {
         self.init(
             apiKey: apiKey, model: model, voice: voice, style: style,
-            stream: STTHTTP.streamSender(for: .tts))
+            stream: STTHTTP.streamSender(for: .tts),
+            connectRealtime: { RealtimeConnection.open($0) },
+            realtimeTimeout: STTHTTP.flatTimeout,
+            onTranscriptMismatch: nil)
     }
 
     init(
@@ -86,24 +115,34 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
     ) {
         self.init(
             apiKey: apiKey, model: model, voice: voice, style: style,
-            stream: CloudTTS.streamFromSend(send))
+            stream: CloudTTS.streamFromSend(send),
+            connectRealtime: { RealtimeConnection.open($0) },
+            realtimeTimeout: STTHTTP.flatTimeout,
+            onTranscriptMismatch: nil)
     }
 
     init(
         apiKey: String, model: String, voice: String, style: String?,
-        stream: @escaping @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse
+        stream: @escaping @Sendable (URLRequest, Duration) async throws -> StreamedHTTPResponse,
+        connectRealtime: @escaping @Sendable (URLRequest) -> RealtimeConnection = { RealtimeConnection.open($0) },
+        realtimeTimeout: Duration = STTHTTP.flatTimeout,
+        onTranscriptMismatch: (@Sendable (OpenAIRealtimeTranscriptMismatch) -> Void)? = nil
     ) {
         self.apiKey = apiKey
         self.model = model
         self.voice = voice
         self.style = style
         self.stream = stream
+        self.connectRealtime = connectRealtime
+        self.realtimeTimeout = realtimeTimeout
+        self.onTranscriptMismatch = onTranscriptMismatch
+        let realtime = Self.isRealtimeModel(model)
         capabilities = TTSCapabilities(
-            voices: Self.voices.map(\.id),
+            voices: Self.voices(forModel: model).map(\.id),
             streamingAudioOut: true,
             outputSampleRate: 24_000,
             supportsVoiceInstructions: Self.supportsVoiceInstructions,
-            inputCharacterLimit: Self.inputCharacterLimit,
+            inputCharacterLimit: realtime ? Self.realtimeInputCharacterLimit : Self.inputCharacterLimit,
             defaultVoice: Self.defaultVoice)
     }
 
@@ -129,6 +168,17 @@ public struct OpenAISpeechTTSEngine: TTSEngine, APIKeyVerifying {
         }
         let voice = TTSRequestStream.voice(
             requested: request.voice, configured: voice, providerDefault: Self.defaultVoice)
+        if Self.isRealtimeModel(model) {
+            let text = try CloudTTS.checkedInput(
+                request.text, limit: Self.realtimeInputCharacterLimit, provider: "OpenAI",
+                detail: "for the Realtime API")
+            let urlRequest = try OpenAIRealtimeSpeech.websocketRequest(apiKey: apiKey, model: model)
+            try await OpenAIRealtimeSpeech.synthesize(
+                request: urlRequest, voice: voice, style: style, text: text,
+                timeout: realtimeTimeout, connect: connectRealtime,
+                onTranscriptMismatch: onTranscriptMismatch, yield: yield)
+            return
+        }
         let text = try CloudTTS.checkedInput(
             request.text, limit: Self.inputCharacterLimit, provider: "OpenAI",
             detail: "for /v1/audio/speech")

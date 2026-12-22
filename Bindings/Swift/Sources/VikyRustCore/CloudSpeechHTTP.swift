@@ -69,7 +69,7 @@ enum CloudSpeechHTTP {
             underlying: "\(underlying.domain) \(underlying.code)", retryable: false)
     }
 
-    private static func statusFailure(
+    static func statusFailure(
         status: Int, body: Data, retryAfter: String?, endpoint: String, requestBytes: Int
     ) -> EngineFailure {
         var message = Redaction.message(STTHTTP.providerErrorMessage(from: body) ?? snippet(body) ?? "")

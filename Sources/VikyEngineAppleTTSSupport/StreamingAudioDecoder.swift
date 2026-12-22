@@ -12,7 +12,7 @@ package struct StartBufferEmitter: Sendable {
     private var sampleRate: Double = 0
     private var pending: [Float] = []
     private var emittedFirst = false
-    private(set) var totalEmittedFrames = 0
+    package private(set) var totalEmittedFrames = 0
 
     package init(
         startBufferSeconds: Double = StartBufferEmitter.defaultStartBufferSeconds,

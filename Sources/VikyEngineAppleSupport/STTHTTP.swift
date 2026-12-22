@@ -262,7 +262,7 @@ public enum STTHTTP {
     /// that carries a quota token (see ``quotaMarkers``). OpenAI's rate-limit guide says never to
     /// retry an `insufficient_quota` 429: it fails every attempt until someone pays. 498 is Groq's
     /// flex-tier "capacity exceeded", a transient refusal like a 503.
-    static func failure(
+    package static func failure(
         status: Int, body: Data, retryAfter: String?, endpoint: String, requestBytes: Int,
         module: ModuleKind, now: Date = Date()
     ) -> EngineFailure {

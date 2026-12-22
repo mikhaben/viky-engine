@@ -32,6 +32,9 @@ public actor RustSpeechSession {
     private let bridge: SpeechBridge
     private let send: CloudSpeech.Send
     private let stream: CloudSpeech.StreamSend
+    private let connectRealtime: CloudSpeech.RealtimeConnect
+    private let realtimeTimeout: Duration?
+    private let onRealtimeTranscriptMismatch: (@Sendable (CloudRealtimeTranscriptMismatch) -> Void)?
     private let openUtterance: OpenUtterance
     private let createdAt = ContinuousClock.now
     private let closed = Settlement<Void>()
@@ -55,6 +58,9 @@ public actor RustSpeechSession {
     init(
         output: any AudioOutput, policy: SessionPolicy, send: @escaping CloudSpeech.Send,
         stream: CloudSpeech.StreamSend? = nil,
+        connectRealtime: @escaping CloudSpeech.RealtimeConnect = CloudSpeech.realtimeConnect,
+        realtimeTimeout: Duration? = nil,
+        onRealtimeTranscriptMismatch: (@Sendable (CloudRealtimeTranscriptMismatch) -> Void)? = nil,
         openUtterance: OpenUtterance? = nil, observer: AsyncStream<SpeechSessionEvent>.Continuation? = nil
     ) throws(EngineFailure) {
         bridge = try SpeechBridge(policy: policy)
@@ -62,6 +68,9 @@ public actor RustSpeechSession {
         self.output = output
         self.send = send
         self.stream = stream ?? CloudSpeech.stream(from: send)
+        self.connectRealtime = connectRealtime
+        self.realtimeTimeout = realtimeTimeout
+        self.onRealtimeTranscriptMismatch = onRealtimeTranscriptMismatch
         self.openUtterance = openUtterance ?? observedOpening(of: output)
         sanitizesText = policy.sanitizeSpokenText
     }
@@ -232,7 +241,9 @@ public actor RustSpeechSession {
         }
         var attempt = request
         attempt.id = TTSRequestID(rawValue: "\(request.id.rawValue)/\(run)")
-        let chunks = adapter.frames(attempt, send: send, stream: stream)
+        let chunks = adapter.frames(
+            attempt, send: send, stream: stream, connectRealtime: connectRealtime,
+            realtimeTimeout: realtimeTimeout, onTranscriptMismatch: onRealtimeTranscriptMismatch)
         let reader = Task {
             let ending: SpeechRunInput
             do {

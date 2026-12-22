@@ -9,12 +9,20 @@ public enum SpeechAdapter: Sendable {
     case cloud(CloudSpeech)
 
     func frames(
-        _ request: TTSRequest, send: @escaping CloudSpeech.Send, stream: @escaping CloudSpeech.StreamSend
+        _ request: TTSRequest,
+        send: @escaping CloudSpeech.Send,
+        stream: @escaping CloudSpeech.StreamSend,
+        connectRealtime: @escaping CloudSpeech.RealtimeConnect = CloudSpeech.realtimeConnect,
+        realtimeTimeout: Duration? = nil,
+        onTranscriptMismatch: (@Sendable (CloudRealtimeTranscriptMismatch) -> Void)? = nil
     ) -> AsyncThrowingStream<TTSChunk, Error> {
         switch self {
         case .engine(let engine): engine.synthesize(request)
         case .native(let synthesis): synthesis.frames(request)
-        case .cloud(let speech): speech.frames(request, send: send, stream: stream)
+        case .cloud(let speech):
+            speech.frames(
+                request, send: send, stream: stream, connectRealtime: connectRealtime,
+                realtimeTimeout: realtimeTimeout, onTranscriptMismatch: onTranscriptMismatch)
         }
     }
 
@@ -44,6 +52,7 @@ public struct CloudSpeech: Sendable {
 
     typealias Send = @Sendable (URLRequest, Duration) async throws -> Data
     typealias StreamSend = @Sendable (URLRequest, Duration) async throws -> CloudHTTPStream
+    typealias RealtimeConnect = @Sendable (URLRequest) -> RealtimeConnection
 
     static let sendOnce: Send = { request, timeout in
         try await STTHTTP.sendOnce(request, timeout: timeout, module: .tts)
@@ -51,6 +60,10 @@ public struct CloudSpeech: Sendable {
 
     static let streamOnce: StreamSend = { request, timeout in
         try await CloudSpeechHTTP.streamOnce(request, timeout: timeout)
+    }
+
+    static let realtimeConnect: RealtimeConnect = { request in
+        RealtimeConnection.open(request)
     }
 
     static func stream(from send: @escaping Send) -> StreamSend {
@@ -78,12 +91,20 @@ public struct CloudSpeech: Sendable {
     }
 
     func frames(
-        _ request: TTSRequest, send: @escaping Send, stream: @escaping StreamSend
+        _ request: TTSRequest,
+        send: @escaping Send,
+        stream: @escaping StreamSend,
+        connectRealtime: @escaping RealtimeConnect = CloudSpeech.realtimeConnect,
+        realtimeTimeout: Duration? = nil,
+        onTranscriptMismatch: (@Sendable (CloudRealtimeTranscriptMismatch) -> Void)? = nil
     ) -> AsyncThrowingStream<TTSChunk, Error> {
         AsyncThrowingStream { continuation in
             let work = Task {
                 do {
-                    try await synthesize(request, send: send, stream: stream) { chunk in
+                    try await synthesize(
+                        request, send: send, stream: stream, connectRealtime: connectRealtime,
+                        realtimeTimeout: realtimeTimeout, onTranscriptMismatch: onTranscriptMismatch
+                    ) { chunk in
                         continuation.yield(chunk)
                     }
                     continuation.finish()
@@ -96,9 +117,30 @@ public struct CloudSpeech: Sendable {
     }
 
     private func synthesize(
-        _ request: TTSRequest, send: Send, stream: StreamSend, yield: @escaping @Sendable (TTSChunk) -> Void
+        _ request: TTSRequest,
+        send: Send,
+        stream: StreamSend,
+        connectRealtime: @escaping RealtimeConnect,
+        realtimeTimeout: Duration?,
+        onTranscriptMismatch: (@Sendable (CloudRealtimeTranscriptMismatch) -> Void)?,
+        yield: @escaping @Sendable (TTSChunk) -> Void
     ) async throws {
         let call = try SpeechCloudBridge.plan(self, for: request)
+        if provider == .openAI, call.url.scheme == "wss" || call.url.scheme == "ws" {
+            var wsRequest = URLRequest(url: call.url)
+            wsRequest.setValue(call.credential.prefix + apiKey, forHTTPHeaderField: call.credential.field)
+            let resolvedVoice = resolvedOpenAIVoice(requested: request.voice)
+            try await CloudRealtimeSpeech.synthesize(
+                request: wsRequest,
+                voice: resolvedVoice,
+                style: style,
+                text: request.text,
+                timeout: realtimeTimeout ?? call.timeout,
+                connect: connectRealtime,
+                onTranscriptMismatch: onTranscriptMismatch,
+                yield: yield)
+            return
+        }
         var urlRequest = URLRequest(url: call.url)
         urlRequest.httpMethod = "POST"
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -123,6 +165,14 @@ public struct CloudSpeech: Sendable {
             try Task.checkCancellation()
             yield(try await decodeWhole(response))
         }
+    }
+
+    private func resolvedOpenAIVoice(requested: String?) -> String {
+        if let requested = requested?.trimmingCharacters(in: .whitespacesAndNewlines), requested.isEmpty == false {
+            return requested
+        }
+        let configured = voice.trimmingCharacters(in: .whitespacesAndNewlines)
+        return configured.isEmpty ? "alloy" : configured
     }
 
     private func decodeWhole(_ response: Data) async throws -> TTSChunk {
