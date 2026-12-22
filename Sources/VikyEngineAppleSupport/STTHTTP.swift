@@ -19,7 +19,7 @@ public enum STTHTTP {
 
     /// The engine's own wall-clock deadline fired. Private: it never leaves this file, it only
     /// decides whether the one retry below is worth taking.
-    private struct DeadlineExceeded: Error {}
+    struct DeadlineExceeded: Error {}
 
     private struct Policy {
         var retriesStaleConnection: Bool
@@ -214,7 +214,7 @@ public enum STTHTTP {
         }
     }
 
-    private static func transportFailure(
+    static func transportFailure(
         _ error: any Error, endpoint: String, module: ModuleKind, retryable: Bool?
     ) -> any Error {
         // Cancellation reaches here as `URLError.cancelled` or as the sleep's own

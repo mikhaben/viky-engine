@@ -318,12 +318,14 @@ package final class PlaybackCore: @unchecked Sendable {
                             code: "audio-engine-start",
                             message: "audio output engine is not running while starting playback")
                     }
-                    let buffer = try Self.makeBuffer(samplesToSchedule, sampleRate: utteranceRate)
+                    let shouldRamp = assembler.consumeResumeRamp()
+                    let buffer = try Self.makeBuffer(
+                        samplesToSchedule, sampleRate: utteranceRate, fadeIn: shouldRamp)
                     assembler.bufferScheduled(frames: samplesToSchedule.count)
                     state.scheduledFrames = saturatingAdd(
                         state.scheduledFrames, samplesToSchedule.count)
                     state.assembler = assembler
-                    shouldStart = !state.playerStarted
+                    shouldStart = !state.playerStarted || !player.isPlaying
                     state.playerStarted = true
                     request = (
                         buffer,
@@ -509,11 +511,12 @@ package final class PlaybackCore: @unchecked Sendable {
                                 code: "audio-engine-start",
                                 message: "audio output engine is not running while starting playback")
                         }
-                        let buffer = try Self.makeBuffer(tail, sampleRate: utteranceRate)
+                        let shouldRamp = assembler.consumeResumeRamp()
+                        let buffer = try Self.makeBuffer(tail, sampleRate: utteranceRate, fadeIn: shouldRamp)
                         assembler.bufferScheduled(frames: tail.count)
                         state.scheduledFrames = saturatingAdd(state.scheduledFrames, tail.count)
                         state.assembler = assembler
-                        shouldStart = !state.playerStarted
+                        shouldStart = !state.playerStarted || !player.isPlaying
                         state.playerStarted = true
                         request = (buffer, tail.count, state.runToken, player)
                     } else {
@@ -894,7 +897,9 @@ package final class PlaybackCore: @unchecked Sendable {
         if let endedToken { utteranceDidEnd(leaving: endedToken) }
     }
 
-    private static func makeBuffer(_ samples: [Float], sampleRate: Double) throws(EngineFailure) -> AVAudioPCMBuffer {
+    private static func makeBuffer(
+        _ samples: [Float], sampleRate: Double, fadeIn: Bool = false
+    ) throws(EngineFailure) -> AVAudioPCMBuffer {
         guard samples.count <= Int(AVAudioFrameCount.max) else {
             throw failure(
                 code: "audio-output-buffer",
@@ -923,6 +928,13 @@ package final class PlaybackCore: @unchecked Sendable {
         samples.withUnsafeBufferPointer { source in
             guard let source = source.baseAddress else { return }
             destination.update(from: source, count: samples.count)
+        }
+        if fadeIn, samples.count > 1 {
+            let rampFrames = min(samples.count, max(2, Int((sampleRate * 0.004).rounded(.up))))
+            let denom = Float(rampFrames)
+            for index in 0..<rampFrames {
+                destination[index] *= Float(index) / denom
+            }
         }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         return buffer

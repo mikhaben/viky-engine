@@ -13,6 +13,8 @@ package struct UtteranceAssembler {
     private var pending: [Float] = []
     private var scheduledFrames = 0
     private var completedFrames = 0
+    private var inFlightBuffers = 0
+    private var needsResumeRamp = false
     private var finished = false
     private var invalidated = false
     private var drainReported = false
@@ -43,6 +45,14 @@ package struct UtteranceAssembler {
     package mutating func bufferScheduled(frames: Int) {
         guard !invalidated, !finished else { return }
         scheduledFrames = saturatingAdd(scheduledFrames, max(0, frames))
+        inFlightBuffers += 1
+        needsResumeRamp = false
+    }
+
+    package mutating func consumeResumeRamp() -> Bool {
+        guard needsResumeRamp else { return false }
+        needsResumeRamp = false
+        return true
     }
 
     package mutating func bufferCompleted(frames: Int) -> DrainVerdict {
@@ -51,6 +61,10 @@ package struct UtteranceAssembler {
             scheduledFrames,
             saturatingAdd(completedFrames, max(0, frames))
         )
+        inFlightBuffers = max(0, inFlightBuffers - 1)
+        if inFlightBuffers == 0, !finished {
+            needsResumeRamp = true
+        }
         return maybeDrain()
     }
 
@@ -67,6 +81,8 @@ package struct UtteranceAssembler {
         pending.removeAll(keepingCapacity: false)
         scheduledFrames = 0
         completedFrames = 0
+        inFlightBuffers = 0
+        needsResumeRamp = false
         drainReported = true
         return .alreadyReported
     }
