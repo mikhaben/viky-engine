@@ -24,7 +24,7 @@ check-consumers:
 
 rust-check:
 	python3 scripts/check-rust-source.py
-	cd rust && cargo fmt --all -- --check
+	cd rust && cargo fmt --check
 	cd rust && cargo clippy --workspace --all-targets --locked --features viky-cli/local -- -D warnings
 	cd rust && cargo test --locked -p viky-stt -p viky-tts -p viky-meeting
 	cd rust && cargo test --workspace --locked --features viky-cli/local
