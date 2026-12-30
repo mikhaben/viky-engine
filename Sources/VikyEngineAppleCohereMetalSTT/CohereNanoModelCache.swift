@@ -55,10 +55,14 @@ public actor CohereNanoModelCache {
         }
         do {
             return try CohereNanoRecognition.decode(samples, language: language) { chunk, code in
-                let result = try model.transcribe(chunk, language: code, timestamps: true)
+                let result = try model.transcribe(chunk, language: code, timestamps: true, confidence: true)
                 return (
                     result.text,
-                    result.words.map { NativeWord(text: $0.text, startSeconds: $0.start, endSeconds: $0.end) }
+                    result.words.map { word in
+                        NativeWord(
+                            text: word.text, startSeconds: word.start, endSeconds: word.end,
+                            confidence: word.confidence.map { Float($0) })
+                    }
                 )
             }
         } catch {

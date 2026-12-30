@@ -46,6 +46,24 @@ struct RecognitionLocalTests {
     }
 
     @Test(.timeLimit(.minutes(1)))
+    func nanoCommitsChineseSentencesWithoutAddingSpaces() async throws {
+        let words = ["你好", "世界。", "天气", "很好。", "我们", "出发。", "再见", "朋友。"]
+        let passage = NativeDecodeResult(
+            text: words.joined(),
+            words: words.enumerated().map { index, text in
+                NativeWord(text: text, startSeconds: Double(index) * 0.1, confidence: 0.9)
+            })
+        let script = DecodeScript([passage, passage, passage, NativeDecodeResult(text: words.suffix(4).joined())])
+        let engine = RustLocalSTTEngine(
+            model: .cohereNano(modelDirectory: URL(filePath: "/nonexistent/nano")),
+            streaming: true, decode: script.decode)
+        let heard = try await results(
+            of: engine.transcribe(.stream(chunked(tone(48_000), by: 16_000), sampleRate: 16_000)))
+        #expect(heard.map(\.state) == [.preview, .preview, .locked, .final])
+        #expect(heard.last?.text == words.joined())
+    }
+
+    @Test(.timeLimit(.minutes(1)))
     func oneUncertainWordAtTheBoundaryKeepsTheWholePassageTentative() async throws {
         let passage = Self.passage(confidenceOfSeven: 0.3)
         let script = DecodeScript([passage, passage, passage, passage])

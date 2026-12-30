@@ -52,6 +52,7 @@ struct CohereNanoRealModelTests {
         #expect(long.language == "en")
         #expect(Self.tokens(in: long.text).isSuperset(of: ["fox", "dog", "cloud"]))
         let words = try #require(long.words)
+        #expect(words.contains { $0.confidence != nil })
         let foxes = words.filter { Self.tokens(in: $0.text).contains("fox") }
         #expect(foxes.count == 2)
         #expect(foxes.first.map { $0.startSeconds < Double(samples.count) / sampleRate } == true)

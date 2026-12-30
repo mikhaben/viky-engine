@@ -213,6 +213,7 @@ extension RecognitionConfig {
         case .cohereNano(let streaming):
             record.take = streaming ? VE_STT_TAKE_STREAMING : VE_STT_TAKE_BATCH
             record.engine = VE_STT_ENGINE_COHERE_NANO
+            record.join = VE_STT_JOIN_SCRIPT_AWARE
         case .openAICompatible(let descriptor, let baseURL):
             record.take = VE_STT_TAKE_CLOUD
             record.engine = VE_STT_ENGINE_OPENAI_COMPATIBLE
