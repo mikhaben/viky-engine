@@ -27,9 +27,11 @@ EXPECTED = {
     | FLUID
     | {
         "ArgmaxCore",
+        "CohereMetal",
         "WhisperKit",
         "VikyEngineAppleCloudSTT",
         "VikyEngineAppleCloudTTS",
+        "VikyEngineAppleCohereMetalSTT",
         "VikyEngineAppleDiarization",
         "VikyEngineAppleFluidSTT",
         "VikyEngineAppleFluidTTS",

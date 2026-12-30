@@ -7,6 +7,7 @@ let engines: [RustLocalSTTEngine] = [
     RustLocalSTTEngine(model: .parakeet(modelsDirectory: models), streaming: true),
     RustLocalSTTEngine(model: .whisperKit(modelFolder: models, tokenizerFolder: nil)),
     RustLocalSTTEngine(model: .cohere(modelDirectory: models)),
+    RustLocalSTTEngine(model: .cohereNano(modelDirectory: models)),
 ]
 for engine in engines {
     let isInstalled = await engine.isAvailable()
