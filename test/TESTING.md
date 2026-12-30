@@ -86,6 +86,12 @@ the arm64 macOS binding.
   `swift test --package-path Bindings/Swift --explicit-target-dependency-import-check error --filter TinyASRTests`.
   The production provider reads those files offline. The smoke checks automatic and explicit
   English, one final result and native timings.
+- **Exercise Cohere Transcribe 2 Nano.** On Apple silicon running macOS 26 or newer, set
+  `VIKY_COHERE_NANO_MODEL_DIRECTORY` to an isolated copy of the four files listed in
+  [CohereNanoArtifacts](../Sources/VikyEngineAppleCohereMetalSTT/CohereNanoArtifacts.swift)
+  and `VIKY_COHERE_NANO_AUDIO` to the same short English WAV described above.
+  Run `swift test --filter CohereNanoRealModelTests` at the package root to check automatic
+  language selection, vocabulary correction and word times across multiple windows.
 - **Run a Rust scenario.** From `rust/`, use `cargo run --locked -p viky-cli -- <name>`.
   The default gate covers `turn`, `audio`, `cloud` and `meeting`. Clippy and tests compile the
   optional `viky-cli/local` feature. The real-inference `local` command needs

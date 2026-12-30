@@ -157,8 +157,11 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
   observation first. It never waits for the handler it is called from. If two handlers cancel each
   other at the same time, one cancel returns while the other handler is still finishing. Do not hold
   a lock that the recipient or handler needs while cancelling.
-- `RustLocalSTTEngine` supports streaming for Parakeet when enabled. WhisperKit, Cohere and
-  `RustCloudSTTEngine` expect a completed take. `RustRealtimeSTTEngine` handles OpenAI realtime STT.
+- `RustLocalSTTEngine` supports live previews for Parakeet and Cohere Transcribe 2 Nano.
+  Nano repeatedly decodes the uncommitted audio on Metal. WhisperKit, the original Cohere
+  adapter, [TinyASRSTTEngine](../../Bindings/Swift/Sources/VikyRustRecognition/TinyASRSTTEngine.swift)
+  and `RustCloudSTTEngine` expect a completed take. TinyASR chooses one language per take
+  from the installed pack. `RustRealtimeSTTEngine` handles OpenAI realtime STT.
   The local and upload routes snapshot hints as the take starts. Supply the route and host credentials
   explicitly. A qualified speech detector can flag suspicious blank results where that route supports it.
 - A speech refusal throws from `RustSpeechSession.speak`. A `RustSession` reports it as an event.

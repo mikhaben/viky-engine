@@ -21,6 +21,9 @@ A consumer installs or removes a local model and can verify the files before ope
   `TinyASRProvisioner`. Pass the same pack and its directory to `TinyASRSTTEngine`.
   The first pack covers English, Russian and Ukrainian. Each installation contains the
   selected pack and the two small files it needs for speech and language detection.
+- Check [CohereNanoProvisioner.isSupported](../../Sources/VikyEngineAppleCohereMetalSTT/CohereNanoProvisioner.swift)
+  before offering Nano. Pass the same directory to its provisioner and recognizer.
+  The original Cohere adapter uses a separate Core ML model.
 
 ## Where it lives
 

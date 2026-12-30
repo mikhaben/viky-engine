@@ -1,5 +1,5 @@
 {
-  "originHash" : "ed73d874bb7e47a443815a5017bbaee51bc2a5fb2a455f7bd5c54bb7d8ce96dc",
+  "originHash" : "b301f7ef646db1ddef7ff84409b355edb3d1550042f4a0a120f4b5bf703f4ad6",
   "pins" : [
     {
       "identity" : "argmax-oss-swift",
@@ -8,6 +8,14 @@
       "state" : {
         "revision" : "1e2a163736dfa5a198e637ae44c114e1c6d5cc2d",
         "version" : "1.1.0"
+      }
+    },
+    {
+      "identity" : "cohere-metal",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/BradleyFarquharson/cohere-metal",
+      "state" : {
+        "revision" : "f48edd5f476d1e65d2cb652f2f1a6458dce51aec"
       }
     },
     {
