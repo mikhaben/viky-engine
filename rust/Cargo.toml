@@ -1,5 +1,6 @@
 [workspace]
 resolver = "3"
+exclude = ["vendor/tinyasr"]
 members = [
     "crates/viky-audio",
     "crates/viky-cli",

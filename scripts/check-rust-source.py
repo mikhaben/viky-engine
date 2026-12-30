@@ -57,7 +57,10 @@ def check_lint_inheritance(packages: list[dict]) -> bool:
 
 def rust_sources() -> list[str]:
     paths = subprocess.check_output(
-        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "rust/*.rs"],
+        [
+            "git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+            "rust/*.rs", ":(exclude)rust/vendor/tinyasr/**",
+        ],
         cwd=ROOT,
     )
     return sorted({os.fsdecode(path) for path in paths.split(b"\0") if path and (ROOT / os.fsdecode(path)).is_file()})

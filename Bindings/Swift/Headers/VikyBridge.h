@@ -1,6 +1,7 @@
 #ifndef VIKY_BRIDGE_H
 #define VIKY_BRIDGE_H
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #define VE_ABI_REVISION 2u
@@ -281,5 +282,23 @@ int32_t ve_close(uint64_t session);
 #include "VikySpeech.h"
 #include "VikyMeeting.h"
 #include "VikyModels.h"
+
+typedef struct VeTinyASRRequest {
+    VeSamples samples;
+    VeText language;
+    VeText context;
+    const VeText *candidates;
+    uint64_t candidate_count;
+    const VeText *terms;
+    uint64_t term_count;
+} VeTinyASRRequest;
+
+typedef void (*VeTinyASRReply)(void *context, const VeTranscript *transcript, const VeFailure *failure);
+typedef bool (*VeTinyASRCancelled)(void);
+
+int32_t ve_tinyasr_open(VeText path, uint64_t *model, void *context, VeTinyASRReply reply);
+int32_t ve_tinyasr_decode(uint64_t model, const VeTinyASRRequest *request, void *context,
+                          VeTinyASRReply reply, VeTinyASRCancelled cancelled);
+void ve_tinyasr_close(uint64_t model);
 
 #endif

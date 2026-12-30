@@ -211,7 +211,7 @@ Pick the products the host needs:
 - `VikyRustCore` holds `RustSession`, capture, input arbitration, `RustSpeechSession`,
   `RustMeetingSession` and `RustModelCoordinator`. It links Core, AppleAudio, AppleSupport and
   AppleTTSSupport, and no STT or TTS provider.
-- `VikyRustRecognition` adds `RustLocalSTTEngine`, `RustCloudSTTEngine` and `RustRealtimeSTTEngine`
+- `VikyRustRecognition` adds `RustLocalSTTEngine`, `TinyASRSTTEngine`, `RustCloudSTTEngine` and `RustRealtimeSTTEngine`
   over `VikyEngineAppleSTTSupport`. Pair it with the provider family the app runs.
 - `VikyRustAppleMeeting` adapts the Apple meeting modules for `RustMeetingSession`.
 - `VikyRust` re-exports `VikyRustCore` and `VikyRustRecognition` and keeps the model-based

@@ -9,6 +9,8 @@ publish.workspace = true
 crate-type = ["staticlib"]
 
 [dependencies]
+flate2 = "=1.1.5"
+tinyasr = { path = "../../vendor/tinyasr" }
 viky-audio.workspace = true
 viky-core.workspace = true
 viky-meeting = { workspace = true, features = ["core"] }

@@ -7,6 +7,7 @@ mod models;
 mod registry;
 mod speech;
 mod stt;
+mod tiny_asr;
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 

@@ -17,6 +17,10 @@ A consumer installs or removes a local model and can verify the files before ope
   Call `unload(_:evict:)` to evict a loaded model or `remove(_:)` to remove its files.
 - A standalone native consumer can call `ModelProvisioner.install(model:)`,
   `isInstalled(model:)` and `remove(model:)` directly.
+- TinyASR consumers choose a pack from `TinyASRPack.catalog` and install its ID through
+  `TinyASRProvisioner`. Pass the same pack and its directory to `TinyASRSTTEngine`.
+  The first pack covers English, Russian and Ukrainian. Each installation contains the
+  selected pack and the two small files it needs for speech and language detection.
 
 ## Where it lives
 
@@ -24,6 +28,8 @@ A consumer installs or removes a local model and can verify the files before ope
 - [RustModelCoordinator](../../Bindings/Swift/Sources/VikyRustCore/ModelsCoordinator.swift) shares
   transfers and tracks leases, eviction and removal through [viky-models](../../rust/crates/viky-models/src/lib.rs).
 - [GGUFModelProvisioner](../../Sources/VikyEngineAppleSupport/GGUFModelProvisioner.swift) verifies the allowlisted artifact before publishing it.
+- [TinyASRProvisioner](../../Sources/VikyEngineAppleSupport/TinyASRProvisioner.swift) verifies
+  the pinned downloads and publishes the pack together.
 - [KokoroProvisioner](../../Sources/VikyEngineAppleFluidTTS/KokoroProvisioner.swift) owns the model and G2P roots.
 - [PocketTTSModelCache](../../Sources/VikyEngineAppleFluidTTS/PocketTTSModelCache.swift) owns the native
   manager shared by cloning and speech.

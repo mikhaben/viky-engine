@@ -1,0 +1,126 @@
+import CryptoKit
+import Foundation
+import VikyEngineCore
+
+public struct TinyASRProvisioner: ModelProvisioner {
+    public let family = ModuleID(rawValue: "tinyasr")
+    private let root: URL
+    private let evict: @Sendable (URL) async -> Void
+    private let transfer: GGUFModelProvisioner.Transfer
+
+    public init(
+        root: URL, evict: @escaping @Sendable (URL) async -> Void = { _ in },
+        transfer: @escaping GGUFModelProvisioner.Transfer = GGUFModelProvisioner.urlSessionTransfer
+    ) {
+        self.root = root.standardizedFileURL
+        self.evict = evict
+        self.transfer = transfer
+    }
+
+    public func directory(for pack: TinyASRPack) -> URL {
+        root.appendingPathComponent(pack.id, isDirectory: true)
+    }
+
+    public func isInstalled(model: String) async -> Bool {
+        guard let pack = try? pack(for: model) else { return false }
+        let directory = directory(for: pack)
+        return ModelInstallCoordinator.installedWithReceipt(
+            family: family, model: model, primaryRoot: directory, loaderSaysInstalled: pack.isPresent(in: directory))
+    }
+
+    public func requiredBytes(model: String) async throws(EngineFailure) -> Int64 {
+        try pack(for: model).downloadBytes
+    }
+
+    public func install(model: String) -> AsyncThrowingStream<ModelInstallProgress, Error> {
+        ModelInstallCoordinator.installStream { output in
+            let pack = try pack(for: model)
+            let directory = directory(for: pack)
+            let key = directory.path
+            try ModelInstallCoordinator.guardInFlight(family: family, model: key, module: .stt)
+            defer { ModelInstallCoordinator.releaseInFlight(family: family, model: key) }
+            let bar = ModelInstallCoordinator.ProgressBar(boundaries: [0, 0.95]) { output.yield($0) }
+            if await isInstalled(model: model) {
+                bar.finish()
+                return
+            }
+            let staging = root.appendingPathComponent(".staging").appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: staging) }
+            do {
+                try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: true)
+                try ModelInstallCoordinator.preflight(requiredBytes: pack.downloadBytes, at: directory, module: .stt)
+                var received: Int64 = 0
+                for artifact in pack.artifacts {
+                    try ModelInstallCoordinator.checkCancellation(module: .stt)
+                    let destination = staging.appendingPathComponent(artifact.fileName)
+                    let prior = received
+                    try await transfer(artifact.source, destination) { count in
+                        let total = prior + min(max(0, count), artifact.bytes)
+                        bar.emit(Double(total) / Double(pack.downloadBytes), inSegment: 0)
+                    }
+                    try ModelInstallCoordinator.checkCancellation(module: .stt)
+                    try verify(artifact, in: staging)
+                    received += artifact.bytes
+                }
+                let removal = try STTModelAccess.beginRemoval(in: directory)
+                defer { removal.finish() }
+                await evict(directory)
+                try ModelInstallCoordinator.checkCancellation(module: .stt)
+                try ModelProvisionerRemoval.remove(directory, module: .stt)
+                try FileManager.default.moveItem(at: staging, to: directory)
+                do {
+                    try ModelInstallCoordinator.writeReceipt(
+                        family: family, model: model, vendorIdentifier: TinyASRPack.revision, primaryRoot: directory,
+                        roots: [ModelInstallCoordinator.makeRoot(label: "pack", url: directory)],
+                        files: pack.artifacts.map { .init(rootLabel: "pack", relativePath: $0.fileName, kind: "bin") },
+                        module: .stt)
+                } catch {
+                    try ModelProvisionerRemoval.remove(directory, module: .stt)
+                    throw error
+                }
+                bar.finish()
+            } catch {
+                throw ModelInstallCoordinator.mapDownloadError(error, family: family, module: .stt)
+            }
+        }
+    }
+
+    public func remove(model: String) async throws(EngineFailure) {
+        let directory = directory(for: try pack(for: model))
+        let key = directory.path
+        try ModelInstallCoordinator.guardInFlight(family: family, model: key, module: .stt)
+        defer { ModelInstallCoordinator.releaseInFlight(family: family, model: key) }
+        let removal = try STTModelAccess.beginRemoval(in: directory)
+        defer { removal.finish() }
+        await evict(directory)
+        try ModelProvisionerRemoval.remove(directory, module: .stt)
+        ModelInstallCoordinator.removeReceipt(family: family, model: model, primaryRoot: directory)
+    }
+
+    private func pack(for model: String) throws(EngineFailure) -> TinyASRPack {
+        guard let pack = TinyASRPack.catalog.first(where: { $0.id == model }) else {
+            throw EngineFailure(
+                module: .stt, kind: .recoverable, code: "model-unknown",
+                message: "\(model) is not in the TinyASR pack catalog")
+        }
+        return pack
+    }
+
+    private func verify(_ artifact: TinyASRPack.Artifact, in directory: URL) throws {
+        let file = directory.appendingPathComponent(artifact.fileName)
+        guard artifact.isPresent(in: directory) else {
+            let actual = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? -1
+            throw EngineFailure(
+                module: .stt, kind: .recoverable, code: "model-corrupt",
+                message: "\(artifact.fileName) is \(actual) bytes and must be a regular file of \(artifact.bytes) bytes"
+            )
+        }
+        let bytes = try Data(contentsOf: file, options: .mappedIfSafe)
+        let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        guard digest == artifact.sha256 else {
+            throw EngineFailure(
+                module: .stt, kind: .recoverable, code: "model-corrupt",
+                message: "\(artifact.fileName) did not match the published SHA-256")
+        }
+    }
+}

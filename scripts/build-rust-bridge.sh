@@ -15,6 +15,7 @@ readonly required_symbols=(
   ve_audio_activator_create ve_audio_activator_arm ve_audio_activator_end ve_audio_activator_drained
   ve_audio_activator_clear_pre_roll ve_audio_activator_close
   ve_stt_create ve_stt_step ve_stt_release ve_stt_close ve_stt_encode_audio ve_stt_form_body ve_stt_release_bytes
+  ve_tinyasr_open ve_tinyasr_decode ve_tinyasr_close
   ve_speech_create ve_speech_step ve_speech_release ve_speech_close
   ve_speech_plan ve_speech_release_call ve_speech_read_audio ve_speech_release_audio
   ve_meeting_grid_seconds ve_meeting_create ve_meeting_step ve_meeting_close ve_meeting_release

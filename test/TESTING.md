@@ -78,6 +78,14 @@ the arm64 macOS binding.
   Run one scenario with
   `swift run --package-path Bindings/Swift --explicit-target-dependency-import-check error VikyProbe <name>`.
   The feature map names the synthetic checks for each route.
+- **Exercise TinyASR locally.** After preparing the bridge, set `VIKY_TINYASR_MODEL_DIRECTORY`
+  to an isolated directory containing the published compressed `en-ru-uk.tzf.gz`,
+  `silero_vad.onnx.gz` and `tinylid.bin.gz` from the revision pinned in
+  [TinyASRPack](../Sources/VikyEngineAppleSupport/TinyASRPack.swift). Set `VIKY_TINYASR_AUDIO`
+  to an isolated, clear 16 kHz mono WAV containing "fox", "dog" and "cloud". Run
+  `swift test --package-path Bindings/Swift --explicit-target-dependency-import-check error --filter TinyASRTests`.
+  The production provider reads those files offline. The smoke checks automatic and explicit
+  English, one final result and native timings.
 - **Run a Rust scenario.** From `rust/`, use `cargo run --locked -p viky-cli -- <name>`.
   The default gate covers `turn`, `audio`, `cloud` and `meeting`. Clippy and tests compile the
   optional `viky-cli/local` feature. The real-inference `local` command needs
