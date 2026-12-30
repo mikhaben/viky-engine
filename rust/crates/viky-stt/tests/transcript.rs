@@ -78,6 +78,31 @@ fn hints(terms: &[&str]) -> Hints {
     }
 }
 
+#[test]
+fn nano_tail_requires_two_complete_mel_frames() {
+    let snapshot = HintsSnapshot::freeze(&hints(&[]));
+    for (count, decodes) in [(319, false), (320, true)] {
+        let mut take = StreamingTake::start_cohere_nano(&snapshot, SECOND as f64, options())
+            .expect("Nano admits 16 kHz audio");
+        assert!(take.on_audio(count).is_empty());
+        let effects = take.end_audio();
+        if decodes {
+            assert!(matches!(
+                effects.as_slice(),
+                [StreamingEffect::Decode { samples, trailing_silence_samples: 0, .. }] if samples == &(0..count)
+            ));
+        } else {
+            assert!(
+                matches!(
+                    effects.as_slice(),
+                    [StreamingEffect::Finish(Completion::Transcribed(_))]
+                ),
+                "a {count}-sample tail must settle without inference: {effects:?}"
+            );
+        }
+    }
+}
+
 fn run(
     terms: &[&str],
     chunks: &[usize],

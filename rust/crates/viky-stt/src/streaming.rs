@@ -19,6 +19,7 @@ pub const PREVIEW_BUDGET_SECONDS: f64 = 60.0;
 pub const HARD_MAX_COMMIT_SECONDS: f64 = 20.0;
 
 const CADENCE_SAMPLES: usize = 16_000;
+const COHERE_NANO_MINIMUM_SAMPLES: usize = 2 * 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeToken(pub u64);
@@ -122,7 +123,7 @@ impl StreamingTake {
             sample_rate,
             options,
             "Cohere Transcribe 2 Nano",
-            1,
+            COHERE_NANO_MINIMUM_SAMPLES,
             0,
             Ok(corrector),
         )
