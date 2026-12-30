@@ -1,4 +1,5 @@
 import Foundation
+import VikyEngineAppleCohereMetalSTT
 import VikyEngineAppleFluidSTT
 import VikyEngineAppleSTTSupport
 import VikyEngineAppleWhisperSTT
@@ -9,6 +10,7 @@ public struct NativeRecognition: Sendable {
         case parakeet(modelsDirectory: URL)
         case whisperKit(modelFolder: URL, tokenizerFolder: URL?)
         case cohere(modelDirectory: URL)
+        case cohereNano(modelDirectory: URL)
     }
 
     public let model: Model
@@ -23,6 +25,7 @@ public struct NativeRecognition: Sendable {
         case .whisperKit(let modelFolder, let tokenizerFolder):
             .whisperKit(modelFolder: modelFolder, tokenizerFolder: tokenizerFolder)
         case .cohere(let modelDirectory): .cohere(modelDirectory: modelDirectory)
+        case .cohereNano(let modelDirectory): .cohereNano(modelDirectory: modelDirectory)
         }
     }
 

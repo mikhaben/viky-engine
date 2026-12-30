@@ -143,6 +143,26 @@ struct RecognitionLocalTests {
         #expect(script.calls.map(\.language) == ["en"])
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func cohereNanoPreviewsAndFinishesWithAutoAndUnpaddedAudio() async throws {
+        let script = DecodeScript([
+            NativeDecodeResult(text: "hello"),
+            NativeDecodeResult(
+                text: "hello", words: [NativeWord(text: "hello", startSeconds: 0.1, endSeconds: 0.4)]),
+        ])
+        let engine = RustLocalSTTEngine(
+            model: .cohereNano(modelDirectory: URL(filePath: "/nonexistent/nano")),
+            hints: STTHintStore(STTHints(language: "uk", context: "meeting")), streaming: true, decode: script.decode)
+        let heard = try await results(
+            of: engine.transcribe(.stream(chunked(tone(17_600), by: 16_000), sampleRate: 16_000)))
+
+        #expect(engine.capabilities.streaming)
+        #expect(heard.map(\.state) == [.preview, .final])
+        #expect(heard.last?.words == [WordTiming(word: "hello", start: 0.1, end: 0.4)])
+        #expect(script.calls.map(\.sampleCount) == [16_000, 17_600])
+        #expect(script.calls.allSatisfy { $0.language == nil && $0.prompt == nil })
+    }
+
     @Test(.timeLimit(.minutes(1)), arguments: [true, false])
     func onlyAQualifiedDetectorTurnsABlankIntoAFailure(qualified: Bool) async {
         let detector = RecognitionSpeechDetector(id: "scripted", qualified: qualified) { _, _ in true }

@@ -52,6 +52,7 @@ def main() -> None:
         "VikyEngineAppleSTTSupport": ["VikyEngineAppleSTTSupport"],
         "VikyEngineAppleCloudSTT": ["VikyEngineAppleCloudSTT"],
         "VikyEngineAppleFluidSTT": ["VikyEngineAppleFluidSTT"],
+        "VikyEngineAppleCohereMetalSTT": ["VikyEngineAppleCohereMetalSTT"],
         "VikyEngineAppleWhisperSTT": ["VikyEngineAppleWhisperSTT"],
         "VikyEngineAppleDiarization": ["VikyEngineAppleDiarization"],
         "VikyEngineAppleTTSSupport": ["VikyEngineAppleTTSSupport"],
@@ -76,6 +77,10 @@ def main() -> None:
             "https://github.com/FluidInference/FluidAudio",
             {"exact": ["0.17.2"]},
         ),
+        "cohere-metal": (
+            "https://github.com/BradleyFarquharson/cohere-metal",
+            {"revision": ["f48edd5f476d1e65d2cb652f2f1a6458dce51aec"]},
+        ),
         "swift-nio": (
             "https://github.com/apple/swift-nio",
             {"range": [{"lowerBound": "2.75.0", "upperBound": "3.0.0"}]},
@@ -92,6 +97,8 @@ def main() -> None:
         "VikyEngineAppleSTTSupport": {"VikyEngineCore", "VikyEngineAppleSupport"},
         "VikyEngineAppleCloudSTT": {"VikyEngineCore", "VikyEngineAppleSupport", "VikyEngineAppleSTTSupport"},
         "VikyEngineAppleFluidSTT": {"VikyEngineCore", "VikyEngineAppleSupport", "VikyEngineAppleFluidSupport", "VikyEngineAppleSTTSupport", "FluidAudio"},
+        "VikyEngineAppleCohereMetalSTT": {"VikyEngineCore", "VikyEngineAppleSupport", "VikyEngineAppleSTTSupport", "CohereMetal"},
+        "VikyEngineAppleCohereMetalSTTTests": {"VikyEngineAppleCohereMetalSTT", "VikyEngineAppleSTTSupport", "VikyEngineCore", "VikyEngineAppleSupport"},
         "VikyEngineAppleWhisperSTT": {"VikyEngineCore", "VikyEngineAppleSupport", "VikyEngineAppleSTTSupport", "WhisperKit"},
         "VikyEngineAppleDiarization": {"VikyEngineCore", "VikyEngineAppleSupport", "VikyEngineAppleFluidSupport", "FluidAudio"},
         "VikyEngineAppleSTT": {
@@ -99,6 +106,7 @@ def main() -> None:
             "VikyEngineAppleSTTSupport",
             "VikyEngineAppleCloudSTT",
             "VikyEngineAppleFluidSTT",
+            "VikyEngineAppleCohereMetalSTT",
             "VikyEngineAppleWhisperSTT",
             "VikyEngineAppleDiarization",
         },

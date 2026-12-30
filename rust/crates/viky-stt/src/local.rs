@@ -24,6 +24,7 @@ pub enum LocalEngine {
     Parakeet { languages: LanguageSupport },
     WhisperKit,
     Cohere { languages: LanguageSupport },
+    CohereNano { languages: LanguageSupport },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,6 +78,7 @@ impl BatchTake {
             LocalEngine::Parakeet { .. } => "Parakeet",
             LocalEngine::WhisperKit => "WhisperKit",
             LocalEngine::Cohere { .. } => "Cohere Transcribe",
+            LocalEngine::CohereNano { .. } => "Cohere Transcribe 2 Nano",
         };
         if sample_rate != LOCAL_SAMPLE_RATE {
             return Err(Failure::sample_rate_mismatch(
@@ -94,7 +96,7 @@ impl BatchTake {
                 (languages.clone(), VocabularyCorrector::new(hints.terms())?)
             }
             LocalEngine::WhisperKit => (LanguageSupport::any(), VocabularyCorrector::new(&[])?),
-            LocalEngine::Cohere { languages } => {
+            LocalEngine::Cohere { languages } | LocalEngine::CohereNano { languages } => {
                 let (corrector, ignored) = VocabularyCorrector::with_first_terms(hints.terms());
                 ignored_terms = ignored;
                 (languages.clone(), corrector)
@@ -104,11 +106,15 @@ impl BatchTake {
             language: languages.resolve(hints.language()),
             prompt: match engine {
                 LocalEngine::WhisperKit => compose_prompt(hints, PromptTerms::Include, None),
-                LocalEngine::Parakeet { .. } | LocalEngine::Cohere { .. } => None,
+                LocalEngine::Parakeet { .. }
+                | LocalEngine::Cohere { .. }
+                | LocalEngine::CohereNano { .. } => None,
             },
             trailing_silence_samples: match engine {
                 LocalEngine::Parakeet { .. } => TRAILING_SILENCE_SAMPLES,
-                LocalEngine::WhisperKit | LocalEngine::Cohere { .. } => 0,
+                LocalEngine::WhisperKit
+                | LocalEngine::Cohere { .. }
+                | LocalEngine::CohereNano { .. } => 0,
             },
         };
         let take = Self {

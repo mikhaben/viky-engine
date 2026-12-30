@@ -30,6 +30,9 @@ public struct RustLocalSTTEngine: STTEngine {
         case .cohere:
             work = .cohere
             defaultLanguage = "en"
+        case .cohereNano:
+            streams = streaming
+            work = .cohereNano(streaming: streaming)
         }
         id = ModuleID(rawValue: recognizer.family.rawValue)
         languages = recognizer.languages
@@ -62,7 +65,12 @@ public struct RustLocalSTTEngine: STTEngine {
             return try await stream(chunks, sampleRate: sampleRate, hints: hints, emit: emit)
         }
         let (samples, sampleRate) = try audio.completeTake(for: "RustLocalSTTEngine")
-        let batchWork: RecognitionConfig.Work = if case .parakeet = work { .parakeet(streaming: false) } else { work }
+        let batchWork: RecognitionConfig.Work =
+            switch work {
+            case .parakeet: .parakeet(streaming: false)
+            case .cohereNano: .cohereNano(streaming: false)
+            default: work
+            }
         let take = try RecognitionTake(
             config(for: batchWork, sampleRate: sampleRate, hints: hints), samples: samples)
         var window = RecordedWindow(samples: samples)

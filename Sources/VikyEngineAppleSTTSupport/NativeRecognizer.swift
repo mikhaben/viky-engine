@@ -6,6 +6,7 @@ public struct NativeRecognizer: Sendable {
         case parakeet
         case whisperKit = "whisperkit"
         case cohere
+        case cohereNano = "cohere-nano"
     }
 
     public typealias Decode =

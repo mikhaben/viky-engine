@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Testing
+import VikyEngineAppleSTT
 import VikyEngineAppleSupport
 import VikyEngineCore
 import VikyRustRecognition

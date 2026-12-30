@@ -14,6 +14,7 @@ let package = Package(
         .library(name: "VikyEngineAppleSTTSupport", targets: ["VikyEngineAppleSTTSupport"]),
         .library(name: "VikyEngineAppleCloudSTT", targets: ["VikyEngineAppleCloudSTT"]),
         .library(name: "VikyEngineAppleFluidSTT", targets: ["VikyEngineAppleFluidSTT"]),
+        .library(name: "VikyEngineAppleCohereMetalSTT", targets: ["VikyEngineAppleCohereMetalSTT"]),
         .library(name: "VikyEngineAppleWhisperSTT", targets: ["VikyEngineAppleWhisperSTT"]),
         .library(name: "VikyEngineAppleTTS", targets: ["VikyEngineAppleTTS"]),
         .library(name: "VikyEngineAppleTTSSupport", targets: ["VikyEngineAppleTTSSupport"]),
@@ -33,6 +34,9 @@ let package = Package(
         // Parakeet (on-device STT). Fast-moving 0.x where minor bumps break — pinned exact for the
         // same reason as WhisperKit, and to the same version viky-voice ships.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.17.2"),
+        .package(
+            url: "https://github.com/BradleyFarquharson/cohere-metal",
+            revision: "f48edd5f476d1e65d2cb652f2f1a6458dce51aec"),
         // The socket facade's only dependency. `from:` rather than the exact pins above: swift-nio is
         // a mature 2.x with a strict source-stability record, and the facade uses nothing but its
         // documented server-upgrade path. The floor is the version viky-voice already resolves.
@@ -89,6 +93,16 @@ let package = Package(
             swiftSettings: strictSwift
         ),
         .target(
+            name: "VikyEngineAppleCohereMetalSTT",
+            dependencies: [
+                "VikyEngineCore",
+                "VikyEngineAppleSupport",
+                "VikyEngineAppleSTTSupport",
+                .product(name: "CohereMetal", package: "cohere-metal"),
+            ],
+            swiftSettings: strictSwift
+        ),
+        .target(
             name: "VikyEngineAppleWhisperSTT",
             dependencies: [
                 "VikyEngineCore",
@@ -115,6 +129,7 @@ let package = Package(
                 "VikyEngineAppleSTTSupport",
                 "VikyEngineAppleCloudSTT",
                 "VikyEngineAppleFluidSTT",
+                "VikyEngineAppleCohereMetalSTT",
                 "VikyEngineAppleWhisperSTT",
                 "VikyEngineAppleDiarization",
             ],
@@ -195,6 +210,14 @@ let package = Package(
             swiftSettings: strictSwift
         ),
         .testTarget(name: "VikyEngineCoreTests", dependencies: ["VikyEngineCore"], swiftSettings: strictSwift),
+        .testTarget(
+            name: "VikyEngineAppleCohereMetalSTTTests",
+            dependencies: [
+                "VikyEngineAppleCohereMetalSTT", "VikyEngineAppleSTTSupport", "VikyEngineCore",
+                "VikyEngineAppleSupport",
+            ],
+            swiftSettings: strictSwift
+        ),
         .testTarget(
             name: "VikyEngineAppleTests",
             dependencies: [

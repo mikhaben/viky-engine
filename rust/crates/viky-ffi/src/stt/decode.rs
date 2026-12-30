@@ -36,6 +36,7 @@ pub(super) unsafe fn start(
                 VE_STT_ENGINE_PARAKEET => LocalEngine::Parakeet { languages },
                 VE_STT_ENGINE_WHISPER_KIT => LocalEngine::WhisperKit,
                 VE_STT_ENGINE_COHERE => LocalEngine::Cohere { languages },
+                VE_STT_ENGINE_COHERE_NANO => LocalEngine::CohereNano { languages },
                 _ => return Err(InvalidInput),
             };
             let sample_count = samples.len();
@@ -52,15 +53,17 @@ pub(super) unsafe fn start(
             })
         }
         VE_STT_TAKE_STREAMING => {
-            if config.engine != VE_STT_ENGINE_PARAKEET {
-                return Err(InvalidInput);
-            }
+            let start = match config.engine {
+                VE_STT_ENGINE_PARAKEET => StreamingTake::start,
+                VE_STT_ENGINE_COHERE_NANO => StreamingTake::start_cohere_nano,
+                _ => return Err(InvalidInput),
+            };
             let options = StreamingTakeOptions {
                 languages,
                 join,
                 blank_recovery,
             };
-            StreamingTake::start(&hints, config.sample_rate, options)
+            start(&hints, config.sample_rate, options)
                 .map(|take| (Reducer::Streaming(take), Vec::new()))
         }
         VE_STT_TAKE_CLOUD => {

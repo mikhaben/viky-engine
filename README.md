@@ -37,6 +37,7 @@ family product when the app needs only that family:
 | --- | --- | --- |
 | `VikyEngineAppleSTTSupport` | `NativeRecognizer`, language support, hints and the bundled warmup clip | Core, AppleSupport |
 | `VikyEngineAppleFluidSTT` | Parakeet and Cohere engines, provisioners and `NativeRecognizer.parakeet`/`.cohere` | FluidAudio |
+| `VikyEngineAppleCohereMetalSTT` | Cohere Transcribe 2 Nano, its provisioner and `NativeRecognizer.cohereNano` on Apple silicon with macOS 26+ | CohereMetal |
 | `VikyEngineAppleWhisperSTT` | WhisperKit engine, provisioner and `NativeRecognizer.whisperKit` | WhisperKit |
 | `VikyEngineAppleCloudSTT` | ElevenLabs, xAI, OpenAI-compatible and OpenAI Realtime STT | no model framework |
 | `VikyEngineAppleDiarization` | Nemotron and pyannote/WeSpeaker provisioners | FluidAudio |
@@ -286,7 +287,7 @@ imports `VikyRust`.
 ## Local model provisioning
 
 Apple provisioners handle vendor downloads and verify the installed layout using versioned receipts.
-They cover WhisperKit, Parakeet and Cohere for STT, Kokoro, Supertonic3 and PocketTTS for synthesis,
+They cover WhisperKit, Parakeet, Cohere, Cohere Transcribe 2 Nano and TinyASR for STT, Kokoro, Supertonic3 and PocketTTS for synthesis,
 and Nemotron diarization and pyannote/WeSpeaker speaker embeddings for meetings. A Rust-backed Swift
 host uses the same native provisioners and adds shared lifecycle coordination through
 `RustModelCoordinator`. The [standalone Rust local adapter](rust/crates/viky-local/README.md)

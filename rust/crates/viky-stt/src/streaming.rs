@@ -54,6 +54,8 @@ pub struct StreamingTake {
     corrector: VocabularyCorrector,
     join: JoinStyle,
     blank_recovery: BlankRecovery,
+    minimum_samples: usize,
+    trailing_silence_samples: usize,
     agreement: WordAgreement,
     locked: String,
     held: String,
@@ -98,18 +100,57 @@ impl StreamingTake {
         sample_rate: f64,
         options: StreamingTakeOptions,
     ) -> Result<Self, Failure> {
+        Self::start_with_decoder(
+            hints,
+            sample_rate,
+            options,
+            "Parakeet",
+            PARAKEET_MINIMUM_SAMPLES,
+            TRAILING_SILENCE_SAMPLES,
+            VocabularyCorrector::new(hints.terms()),
+        )
+    }
+
+    pub fn start_cohere_nano(
+        hints: &HintsSnapshot,
+        sample_rate: f64,
+        options: StreamingTakeOptions,
+    ) -> Result<Self, Failure> {
+        let (corrector, _) = VocabularyCorrector::with_first_terms(hints.terms());
+        Self::start_with_decoder(
+            hints,
+            sample_rate,
+            options,
+            "Cohere Transcribe 2 Nano",
+            1,
+            0,
+            Ok(corrector),
+        )
+    }
+
+    fn start_with_decoder(
+        hints: &HintsSnapshot,
+        sample_rate: f64,
+        options: StreamingTakeOptions,
+        name: &str,
+        minimum_samples: usize,
+        trailing_silence_samples: usize,
+        corrector: Result<VocabularyCorrector, Failure>,
+    ) -> Result<Self, Failure> {
         if sample_rate != LOCAL_SAMPLE_RATE {
             return Err(Failure::sample_rate_mismatch(
-                "Parakeet",
+                name,
                 LOCAL_SAMPLE_RATE,
                 sample_rate,
             ));
         }
         Ok(Self {
             language: options.languages.resolve(hints.language()),
-            corrector: VocabularyCorrector::new(hints.terms())?,
+            corrector: corrector?,
             join: options.join,
             blank_recovery: options.blank_recovery,
+            minimum_samples,
+            trailing_silence_samples,
             agreement: WordAgreement::new(),
             locked: String::new(),
             held: String::new(),
@@ -193,7 +234,7 @@ impl StreamingTake {
         if self.decoding.is_some() || self.input != Input::Ended {
             return;
         }
-        if self.window.len() >= PARAKEET_MINIMUM_SAMPLES {
+        if self.window.len() >= self.minimum_samples {
             self.decode(Pass::Tail, effects);
         } else {
             let transcript = self.settled(&self.held, &[], self.preview_confidence);
@@ -208,7 +249,7 @@ impl StreamingTake {
         effects.push(StreamingEffect::Decode {
             token,
             samples: self.window.clone(),
-            trailing_silence_samples: TRAILING_SILENCE_SAMPLES,
+            trailing_silence_samples: self.trailing_silence_samples,
             language: self.language.clone(),
         });
     }

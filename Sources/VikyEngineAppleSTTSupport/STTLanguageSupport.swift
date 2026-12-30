@@ -52,6 +52,10 @@ public struct STTLanguageSupport: Sendable, Equatable {
 
     public static let xai = any
 
+    public static let cohereNano = STTLanguageSupport(codes: [
+        "ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh",
+    ])
+
     /// Mistral's Voxtral: the 13 languages its transcription endpoint documents.
     ///
     /// Ukrainian is **not** among them — the gap viky-voice has been special-casing in

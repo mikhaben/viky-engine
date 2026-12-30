@@ -143,7 +143,7 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
             "kk-ky", "Kazakh, Kyrgyz", ["kk", "ky"],
             37_766_858, "9af0bc3bb49824d7c5e02a9f81118b19d5d8984af75479a8ab18e8e0ccc7bd12"),
         Self(
-            "en-km", "Khmer", ["km"],
+            "en-km", "Khmer, English", ["km", "en"],
             30_127_841, "3c967ecf85208ef859f8610084df306b844f01a82f072aeda1413f960774d590"),
         Self(
             "ko", "Korean", ["ko"],
@@ -167,7 +167,7 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
             "ro-sq", "Romanian, Albanian", ["ro", "sq"],
             36_809_390, "3ded1e7a2330cf38ebabbf1521d90f91ab6f3c32fbf01be009910fc190546d91"),
         Self(
-            "en-es-it-pt", "Spanish, Italian, Portuguese", ["es", "it", "pt"],
+            "en-es-it-pt", "Spanish, Italian, Portuguese, English", ["es", "it", "pt", "en"],
             32_201_841, "7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20"),
         Self(
             "tg", "Tajik", ["tg"],
@@ -188,7 +188,7 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
             "tk", "Turkmen", ["tk"],
             36_778_359, "17c8a03f92f6a80f3d20536fea81b685b8fe801f7b2226c767cf0f27fb27c967"),
         Self(
-            "uz", "Uzbek", ["uz-Latn", "uz-Latin-Russian", "uz-Cyrl"],
+            "uz", "Uzbek, English", ["uz-Latn", "uz-Latin-Russian", "uz-Cyrl", "en"],
             34_192_838, "28593eb4d94907077162a508c3953913e25ee1ae7e1c49888812e86e4a955546"),
         Self(
             "vi", "Vietnamese", ["vi"],
