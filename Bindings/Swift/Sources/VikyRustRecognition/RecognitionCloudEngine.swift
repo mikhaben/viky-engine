@@ -25,12 +25,14 @@ public struct RustCloudSTTEngine: STTEngine {
     private let apiKey: String
     private let hints: STTHintStore
     private let compress: Bool
+    private let wordTimings: WordTimings
     private let speechDetector: RecognitionSpeechDetector?
     private let send: Send
     private let retryWait: RetryWait
 
     public init(
         route: Route, apiKey: String, hints: STTHintStore = STTHintStore(), compress: Bool = true,
+        wordTimings: WordTimings = .off,
         speechDetector: RecognitionSpeechDetector? = nil,
         send: @escaping Send = { request, timeout in
             try await STTHTTP.sendOnce(request, timeout: timeout, module: .stt)
@@ -66,6 +68,7 @@ public struct RustCloudSTTEngine: STTEngine {
         self.apiKey = apiKey
         self.hints = hints
         self.compress = compress
+        self.wordTimings = wordTimings
         self.speechDetector = speechDetector
         self.send = send
         self.retryWait = retryWait
@@ -97,6 +100,7 @@ public struct RustCloudSTTEngine: STTEngine {
             var pendingProgressive = progressiveEncoder
             var effects = take.opening
             var inFlight = 0
+            var words: [WordTiming]?
             while true {
                 if inFlight == 0, effects.count == 1, case .encode(let attempt, let range, let format) = effects[0] {
                     let canUseProgressive =
@@ -152,7 +156,10 @@ public struct RustCloudSTTEngine: STTEngine {
                         }
                     case .releasePayload(let part): uploads[part] = nil
                     case .abortAttempt: continue
-                    case .finish(let completion): return try completion.get()
+                    case .finish(let completion):
+                        var result = try completion.get()
+                        if result.words == nil, result.segments == nil { result.words = words }
+                        return result
                     case .decode, .abortDecode, .discardAudio, .update, .open, .sendText, .startAudio, .close:
                         preconditionFailure("an upload recognition take asked for a local or realtime effect")
                     }
@@ -162,6 +169,7 @@ public struct RustCloudSTTEngine: STTEngine {
                 }
                 inFlight -= 1
                 if let part = arrival.encoded { uploads[part.number] = part }
+                if case .accepted = arrival.input { words = arrival.words }
                 effects =
                     Task.isCancelled
                     ? take.step(.cancel) : take.step(arrival.input, evidence: arrival.evidence)
@@ -207,7 +215,8 @@ public struct RustCloudSTTEngine: STTEngine {
                     ? allSamples : Array(allSamples[part.range])
                 evidence = await speechDetector.evidence(in: slice, sampleRate: sampleRate)
             }
-            return Arrival(input: .accepted(attempt, body), evidence: evidence)
+            return Arrival(
+                input: .accepted(attempt, body), evidence: evidence, words: wordTimings.words(in: body))
         } catch let failure as EngineFailure {
             return Arrival(input: .refused(attempt, failure))
         } catch is CancellationError {
@@ -239,7 +248,7 @@ public struct RustCloudSTTEngine: STTEngine {
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.authorize(with: upload.credential, apiKey: apiKey)
         request.httpBody = RecognitionBytes.formBody(
-            boundary: boundary, fields: upload.fields, format: upload.format, audio: audio)
+            boundary: boundary, fields: wordTimings.fields + upload.fields, format: upload.format, audio: audio)
         return request
     }
 
@@ -294,6 +303,7 @@ private struct Arrival: Sendable {
     let input: RecognitionInput
     var evidence = RecognitionEvidence.unavailable
     var encoded: EncodedPart?
+    var words: [WordTiming]?
 }
 
 private struct PrivateURLParts: Sendable {
