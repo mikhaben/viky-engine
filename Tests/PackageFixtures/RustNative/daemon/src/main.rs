@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use viky_stt::{
     Failure, Hints, HintsSnapshot, LiveSttEngine, LiveTake, LiveWorker, Pcm, PushRefusal,
@@ -16,6 +17,7 @@ use viky_tinyasr::install::{Fetch, InstallError, PackStore, Status};
 use viky_tinyasr::{Directory, TinyAsr, pack};
 
 const RATE_HZ: u32 = 16_000;
+const PREVIEW_DEADLINE: Duration = Duration::from_secs(120);
 
 struct Counting;
 
@@ -185,6 +187,11 @@ fn a_real_pack_installs_transcribes_and_leaves(
             samples = rejected.samples;
             std::thread::yield_now();
         }
+        previews += usize::from(take.take_preview().is_some());
+    }
+    let asked = Instant::now();
+    while previews == 0 && asked.elapsed() < PREVIEW_DEADLINE {
+        std::thread::sleep(Duration::from_millis(10));
         previews += usize::from(take.take_preview().is_some());
     }
     let result = take.finish()?;
