@@ -32,8 +32,10 @@ the boundary.
   infrastructure used by STT and TTS.
 
 `VikyEngineAppleDesktop` is separate from the engine contracts. It pastes text into the app in front or a chosen
-app, keeps secrets in the Keychain and reads the Accessibility and event-posting permissions. No other product
-links it, so an app asks for it by name.
+app and reads the Accessibility and event-posting permissions. No other product links it, so an app asks for it
+by name.
+
+The engine never stores API keys. Each app keeps its own and passes one to the provider it creates.
 
 `VikyEngineAppleSTT` and `VikyEngineAppleTTS` re-export one product per provider family. Import a
 family product when the app needs only that family:
