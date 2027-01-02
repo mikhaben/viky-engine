@@ -22,7 +22,7 @@ public struct OpenCapture: Sendable {
     public let session: RustSession
     public let events: AsyncStream<EngineEvent>
 
-    public init(
+    public nonisolated(nonsending) init(
         input: any AudioInput, stt: (any STTEngine)? = nil, policy: SessionPolicy = SessionPolicy(),
         budget: SessionBudget = SessionBudget()
     ) async throws(EngineFailure) {

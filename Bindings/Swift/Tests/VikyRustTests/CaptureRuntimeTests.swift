@@ -1,3 +1,5 @@
+import Foundation
+import Synchronization
 import Testing
 import VikyEngineCore
 
@@ -78,5 +80,30 @@ struct CaptureRuntimeTests {
         var heard: [EngineEvent] = []
         for await event in capture.events { heard.append(event) }
         #expect(states(heard).first == .capturing)
+    }
+
+    @Test func aCaptureIsSetUpOnTheCallersActor() async throws {
+        let runtime = try runtime(ScriptedMicrophone())
+        let recognizer = ThreadRecordingSTT()
+        let capture = try await runtime.open(input: runtime.makeInput(), stt: recognizer, policy: mixedPolicy())
+        #expect(recognizer.readOnMain == [true])
+        await capture.session.shutdown()
+    }
+}
+
+private final class ThreadRecordingSTT: STTEngine {
+    private let reads = Mutex<[Bool]>([])
+    var readOnMain: [Bool] { reads.withLock { $0 } }
+
+    let id = ModuleID(rawValue: "thread-recording")
+    var capabilities: STTCapabilities {
+        reads.withLock { $0.append(Thread.isMainThread) }
+        return STTCapabilities(streaming: false, wantsSampleRate: 16_000)
+    }
+
+    func isAvailable() async -> Bool { true }
+    func prepare() async throws(EngineFailure) {}
+    func transcribe(_ audio: STTAudioSource) -> AsyncThrowingStream<STTResult, Error> {
+        AsyncThrowingStream { $0.finish() }
     }
 }
