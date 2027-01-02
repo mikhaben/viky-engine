@@ -165,7 +165,7 @@ jobs:
         run: bash scripts/build-rust-bridge.sh
 
       - name: Test the bridge package
-        run: swift test --package-path Bindings/Swift --explicit-target-dependency-import-check error
+        run: swift test --package-path Bindings/Swift --explicit-target-dependency-import-check error --no-parallel
 
       - name: Run the synthetic bridge scenarios
         run: |

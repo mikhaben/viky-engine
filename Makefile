@@ -50,7 +50,7 @@ bridge-check:
 	bash scripts/build-rust-bridge.sh --check
 
 bridge-test: bridge-check
-	swift test --package-path $(BRIDGE_PACKAGE) --explicit-target-dependency-import-check error
+	swift test --package-path $(BRIDGE_PACKAGE) --explicit-target-dependency-import-check error --no-parallel
 	for scenario in $(BRIDGE_SCENARIOS); do swift run --package-path $(BRIDGE_PACKAGE) --explicit-target-dependency-import-check error VikyProbe $$scenario || exit 1; done
 
 format-check:
