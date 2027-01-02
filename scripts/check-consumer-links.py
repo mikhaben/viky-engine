@@ -16,14 +16,17 @@ KERNEL = {
     "VikyRustCore",
 }
 RECOGNITION = KERNEL | {"VikyEngineAppleSTTSupport", "VikyRustRecognition"}
+TINYASR = {"VikyEngineAppleSTTSupport", "VikyRustTinyASR"}
 FLUID = {"FluidAudio", "VikyEngineAppleFluidSupport"}
 EXPECTED = {
     "RecognitionConsumer": RECOGNITION | FLUID | {"VikyEngineAppleFluidSTT"},
+    "TinyASRConsumer": KERNEL | TINYASR,
     "SpeechConsumer": KERNEL | {"VikyEngineAppleSystemTTS"},
     "MeetingConsumer": KERNEL
     | FLUID
     | {"VikyEngineAppleDiarization", "VikyEngineAppleMeeting", "VikyRustAppleMeeting"},
     "FullConsumer": RECOGNITION
+    | TINYASR
     | FLUID
     | {
         "ArgmaxCore",

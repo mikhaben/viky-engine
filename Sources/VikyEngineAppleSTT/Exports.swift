@@ -2,4 +2,5 @@
 @_exported import VikyEngineAppleCohereMetalSTT
 @_exported import VikyEngineAppleDiarization
 @_exported import VikyEngineAppleFluidSTT
+@_exported import VikyEngineAppleTinyASRPacks
 @_exported import VikyEngineAppleWhisperSTT

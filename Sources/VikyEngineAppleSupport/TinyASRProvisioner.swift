@@ -5,28 +5,26 @@ import VikyEngineCore
 public struct TinyASRProvisioner: ModelProvisioner {
     public let family = ModuleID(rawValue: "tinyasr")
     private let packs: [TinyASRPack]
+    private let repository: String
+    private let revision: String
     private let root: URL
     private let evict: @Sendable (URL) async -> Void
     private let transfer: GGUFModelProvisioner.Transfer
     private let link: Link
 
-    typealias Link = @Sendable (_ source: URL, _ destination: URL) throws -> Void
+    package typealias Link = @Sendable (_ source: URL, _ destination: URL) throws -> Void
 
-    public init(
-        root: URL, evict: @escaping @Sendable (URL) async -> Void = { _ in },
-        transfer: @escaping GGUFModelProvisioner.Transfer = GGUFModelProvisioner.urlSessionTransfer
-    ) {
-        self.init(packs: TinyASRPack.catalog, root: root, evict: evict, transfer: transfer)
-    }
-
-    init(
-        packs: [TinyASRPack], root: URL, evict: @escaping @Sendable (URL) async -> Void = { _ in },
-        link: @escaping Link = Self.hardLink, transfer: @escaping GGUFModelProvisioner.Transfer
+    package init(
+        packs: [TinyASRPack], repository: String, revision: String, root: URL,
+        evict: @escaping @Sendable (URL) async -> Void = { _ in },
+        link: Link? = nil, transfer: @escaping GGUFModelProvisioner.Transfer
     ) {
         self.packs = packs
+        self.repository = repository
+        self.revision = revision
         self.root = root.standardizedFileURL
         self.evict = evict
-        self.link = link
+        self.link = link ?? Self.hardLink
         self.transfer = transfer
     }
 
@@ -74,7 +72,7 @@ public struct TinyASRProvisioner: ModelProvisioner {
                         continue
                     }
                     let prior = received
-                    try await transfer(artifact.source, destination) { count in
+                    try await transfer(source(of: artifact), destination) { count in
                         let total = prior + min(max(0, count), artifact.bytes)
                         bar.emit(Double(total) / Double(pack.downloadBytes), inSegment: 0)
                     }
@@ -90,7 +88,7 @@ public struct TinyASRProvisioner: ModelProvisioner {
                 try FileManager.default.moveItem(at: staging, to: directory)
                 do {
                     try ModelInstallCoordinator.writeReceipt(
-                        family: family, model: model, vendorIdentifier: TinyASRPack.revision, primaryRoot: directory,
+                        family: family, model: model, vendorIdentifier: revision, primaryRoot: directory,
                         roots: [ModelInstallCoordinator.makeRoot(label: "pack", url: directory)],
                         files: pack.artifacts.map { .init(rootLabel: "pack", relativePath: $0.fileName, kind: "bin") },
                         module: .stt)
@@ -124,6 +122,19 @@ public struct TinyASRProvisioner: ModelProvisioner {
                 message: "\(model) is not in the TinyASR pack catalog")
         }
         return pack
+    }
+
+    private func source(of artifact: TinyASRPack.Artifact) -> URL {
+        guard let base = URL(string: "https://huggingface.co") else {
+            preconditionFailure("Hugging Face model host URL must be valid")
+        }
+        return
+            base
+            .appendingPathComponent(repository)
+            .appendingPathComponent("resolve")
+            .appendingPathComponent(revision)
+            .appendingPathComponent("models")
+            .appendingPathComponent(artifact.fileName)
     }
 
     private func reuse(

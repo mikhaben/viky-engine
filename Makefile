@@ -1,4 +1,4 @@
-.PHONY: check package-layout check-consumers format-check swift-lint support-lint rust-check rust-fixtures bridge bridge-check bridge-test
+.PHONY: check package-layout check-consumers check-release-links format-check swift-lint support-lint rust-check rust-fixtures bridge bridge-check bridge-test
 
 RUST_SCENARIOS := turn audio cloud meeting
 BRIDGE_SCENARIOS := turn socket overlap activation pressure transcript speech meeting models
@@ -23,6 +23,11 @@ check-consumers:
 	cp Package.resolved Tests/PackageFixtures/RustConsumers/Package.resolved
 	swift build --package-path Tests/PackageFixtures/RustConsumers --disable-automatic-resolution --explicit-target-dependency-import-check error
 	python3 scripts/check-consumer-links.py
+
+check-release-links: bridge
+	cp Package.resolved Tests/PackageFixtures/RustConsumers/Package.resolved
+	swift build -c release --package-path Tests/PackageFixtures/RustConsumers --disable-automatic-resolution --explicit-target-dependency-import-check error
+	python3 scripts/check-release-links.py
 
 rust-check:
 	python3 scripts/check-rust-source.py

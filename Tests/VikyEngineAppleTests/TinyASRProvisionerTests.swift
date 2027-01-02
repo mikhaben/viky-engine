@@ -49,8 +49,8 @@ struct TinyASRProvisionerTests {
             try data.write(to: destination)
             received(Int64(data.count))
         }
-        guard let link else { return TinyASRProvisioner(packs: Self.packs, root: root, transfer: transfer) }
-        return TinyASRProvisioner(packs: Self.packs, root: root, link: link, transfer: transfer)
+        return TinyASRProvisioner(
+            packs: Self.packs, repository: "example/tiny", revision: "test", root: root, link: link, transfer: transfer)
     }
 
     private func drain(_ stream: AsyncThrowingStream<ModelInstallProgress, Error>) async throws -> [Double] {
@@ -166,7 +166,7 @@ struct TinyASRProvisionerTests {
         try writeLegacyPack("first")
         let started = AsyncStream<Void>.makeStream()
         let subject = TinyASRProvisioner(
-            packs: Self.packs, root: root,
+            packs: Self.packs, repository: "example/tiny", revision: "test", root: root,
             link: { source, destination in
                 guard source.lastPathComponent == "tiny-voice.gz" else { throw POSIXError(.EIO) }
                 try FileManager.default.linkItem(at: source, to: destination)

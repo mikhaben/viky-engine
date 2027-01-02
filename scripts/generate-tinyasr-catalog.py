@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "rust/crates/viky-tinyasr/catalog.json"
 RUST = ROOT / "rust/crates/viky-tinyasr/src/catalog/generated.rs"
-SWIFT = ROOT / "Sources/VikyEngineAppleSupport/TinyASRCatalog.generated.swift"
+SWIFT = ROOT / "Sources/VikyEngineAppleTinyASRPacks/TinyASRCatalog.generated.swift"
 SWIFT_LINE_LENGTH = 120
 SAFE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 REPOSITORY = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*", re.ASCII)
@@ -102,6 +102,8 @@ def swift(catalog: dict) -> str:
         ]
 
     lines = [
+        "import VikyEngineAppleSupport",
+        "",
         "extension TinyASRPack {",
         f'    public static let repository = "{catalog["repository"]}"',
         f'    static let revision = "{catalog["revision"]}"',
@@ -116,7 +118,7 @@ def swift(catalog: dict) -> str:
             "        Self(",
             f'            "{pack["id"]}", "{pack["name"]}",',
             *swift_languages(pack["languages"]),
-            f'            {pack["bytes"]:_}, "{pack["sha256"]}"),',
+            f'            {pack["bytes"]:_}, "{pack["sha256"]}", common: [vad, languageID]),',
         ]
     return "\n".join([*lines, "    ]", "}", ""])
 

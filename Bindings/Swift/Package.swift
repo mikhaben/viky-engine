@@ -18,6 +18,9 @@ let core = engine("VikyEngineCore")
 let kernelProducts = [
     core, engine("VikyEngineAppleAudio"), engine("VikyEngineAppleSupport"), engine("VikyEngineAppleTTSSupport"),
 ]
+let recognitionDependencies: [Target.Dependency] = [
+    "VikyBridge", "VikyRustCore", core, engine("VikyEngineAppleSupport"), engine("VikyEngineAppleSTTSupport"),
+]
 let compatibilityProducts = kernelProducts + [engine("VikyEngineAppleSTT"), engine("VikyEngineAppleTTS")]
 
 let package = Package(
@@ -27,6 +30,7 @@ let package = Package(
         .library(name: "VikyRust", targets: ["VikyRust"]),
         .library(name: "VikyRustCore", targets: ["VikyRustCore"]),
         .library(name: "VikyRustRecognition", targets: ["VikyRustRecognition"]),
+        .library(name: "VikyRustTinyASR", targets: ["VikyRustTinyASR"]),
         .library(name: "VikyRustAppleMeeting", targets: ["VikyRustAppleMeeting"]),
     ],
     dependencies: [
@@ -35,17 +39,15 @@ let package = Package(
     targets: [
         .binaryTarget(name: "VikyBridge", path: bridge),
         .target(name: "VikyRustCore", dependencies: ["VikyBridge"] + kernelProducts, swiftSettings: strictSwift),
+        .target(name: "VikyRustRecognition", dependencies: recognitionDependencies, swiftSettings: strictSwift),
         .target(
-            name: "VikyRustRecognition",
-            dependencies: [
-                "VikyBridge", "VikyRustCore", core, engine("VikyEngineAppleSupport"),
-                engine("VikyEngineAppleSTTSupport"),
-            ],
+            name: "VikyRustTinyASR",
+            dependencies: recognitionDependencies + [engine("VikyEngineAppleTinyASRPacks")],
             swiftSettings: strictSwift
         ),
         .target(
             name: "VikyRust",
-            dependencies: ["VikyRustCore", "VikyRustRecognition"] + compatibilityProducts,
+            dependencies: ["VikyRustCore", "VikyRustRecognition", "VikyRustTinyASR"] + compatibilityProducts,
             swiftSettings: strictSwift
         ),
         .target(
@@ -70,6 +72,7 @@ let package = Package(
                 "VikyRust",
                 "VikyRustCore",
                 "VikyRustRecognition",
+                "VikyRustTinyASR",
                 "VikyRustAppleMeeting",
                 .product(name: "VikyEngineAppleMeeting", package: "viky-engine"),
             ] + compatibilityProducts,

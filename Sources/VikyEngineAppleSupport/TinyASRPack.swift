@@ -4,8 +4,8 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
     public let id: String
     public let name: String
     public let languageCodes: [String]
-    let model: Artifact
-    let common: [Artifact]
+    package let model: Artifact
+    package let common: [Artifact]
 
     public var downloadBytes: Int64 { artifacts.reduce(0) { $0 + $1.bytes } }
 
@@ -21,33 +21,20 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
         return artifacts.allSatisfy { $0.isPresent(in: directory) }
     }
 
-    var artifacts: [Artifact] { [model] + common }
+    package var artifacts: [Artifact] { [model] + common }
 
-    struct Artifact: Hashable, Sendable {
-        let fileName: String
-        let bytes: Int64
-        let sha256: String
+    package struct Artifact: Hashable, Sendable {
+        package let fileName: String
+        package let bytes: Int64
+        package let sha256: String
 
-        init(_ fileName: String, _ bytes: Int64, _ sha256: String) {
+        package init(_ fileName: String, _ bytes: Int64, _ sha256: String) {
             self.fileName = fileName
             self.bytes = bytes
             self.sha256 = sha256
         }
 
-        var source: URL {
-            guard let base = URL(string: "https://huggingface.co") else {
-                preconditionFailure("Hugging Face model host URL must be valid")
-            }
-            return
-                base
-                .appendingPathComponent(TinyASRPack.repository)
-                .appendingPathComponent("resolve")
-                .appendingPathComponent(TinyASRPack.revision)
-                .appendingPathComponent("models")
-                .appendingPathComponent(fileName)
-        }
-
-        func isPresent(in directory: URL) -> Bool {
+        package func isPresent(in directory: URL) -> Bool {
             let url = directory.appendingPathComponent(fileName)
             guard
                 let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -57,9 +44,9 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
         }
     }
 
-    init(
+    package init(
         _ id: String, _ name: String, _ languageCodes: [String], _ bytes: Int64, _ sha256: String,
-        common: [Artifact] = [vad, languageID]
+        common: [Artifact]
     ) {
         self.id = id
         self.name = name
