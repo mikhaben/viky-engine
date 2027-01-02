@@ -167,9 +167,9 @@ struct ModelsTests {
     }
 }
 
-private struct StagedFixture: Sendable {
+struct StagedFixture: Sendable {
     let root: URL
-    let script = TransferScript()
+    fileprivate let script = TransferScript()
     let model: ManagedModel
 
     init() throws {
