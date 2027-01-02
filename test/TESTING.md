@@ -5,7 +5,7 @@ See the [Rust migration compatibility checklist](RUST-PARITY.md) for the v1 cont
 
 ## Unit and package gate
 
-Run from the worktree root on arm64 macOS with Swift 6.2 or newer, Xcode, Make, Python 3, SwiftLint, Ruff, actionlint, ShellCheck and a rustup-managed Rust toolchain with rustfmt, clippy and the `aarch64-apple-darwin` target. Run `swift --version` and `make package-layout` first when diagnosing a toolchain or manifest failure. The layout check uses SwiftPM's resolved graph, so a fresh worktree may need network access to fetch the checked-in pins and their artifacts. The deployment target is macOS 15.
+Run from the worktree root on arm64 macOS with Xcode 27 (Swift 6.4) or newer, Make, Python 3, SwiftLint, Ruff, actionlint, ShellCheck and a rustup-managed Rust toolchain with rustfmt, clippy and the `aarch64-apple-darwin` target. Run `swift --version` and `make package-layout` first when diagnosing a toolchain or manifest failure. The layout check uses SwiftPM's resolved graph, so a fresh worktree may need network access to fetch the checked-in pins and their artifacts. The deployment target is macOS 15.
 
 The full local gate is `heavy -- make check`. `heavy` is the maintainer's limiter for heavy jobs on one machine; without it, drop the prefix. It checks layout and lint, then runs
 [`scripts/check-rust-source.py`](../scripts/check-rust-source.py), Rust formatting, clippy, tests

@@ -148,7 +148,7 @@ jobs:
 
   swift-bridge:
     name: Swift bridge (macOS arm64)
-    runs-on: macos-26
+    runs-on: xcode-27
     defaults:
       run:
         shell: bash
