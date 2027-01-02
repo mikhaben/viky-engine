@@ -118,21 +118,20 @@ pub(crate) fn opening(error: &cpal::Error, device: Option<&DeviceId>) -> AudioFa
     }
 }
 
-pub(crate) fn recording(error: &cpal::Error, device: &DeviceId) -> Option<AudioFailure> {
-    match error.kind() {
-        ErrorKind::RealtimeDenied => None,
-        ErrorKind::PermissionDenied => Some(AudioFailure::PermissionDenied),
-        ErrorKind::DeviceNotAvailable => Some(AudioFailure::DeviceLost {
+pub(crate) fn recording(kind: ErrorKind, device: &DeviceId) -> AudioFailure {
+    match kind {
+        ErrorKind::PermissionDenied => AudioFailure::PermissionDenied,
+        ErrorKind::DeviceNotAvailable => AudioFailure::DeviceLost {
             device: device.clone(),
-        }),
+        },
         ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::StreamInvalidated => {
-            Some(AudioFailure::Interrupted {
-                detail: error.to_string(),
-            })
+            AudioFailure::Interrupted {
+                detail: kind.to_string(),
+            }
         }
-        _ => Some(AudioFailure::Backend {
-            detail: error.to_string(),
-        }),
+        _ => AudioFailure::Backend {
+            detail: kind.to_string(),
+        },
     }
 }
 

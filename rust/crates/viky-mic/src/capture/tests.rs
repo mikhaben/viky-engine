@@ -1,8 +1,9 @@
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::thread;
+use std::{hint, thread};
 
-use cpal::{FromSample, Sample};
+use cpal::{ErrorKind, FromSample, Sample};
 use viky_audio::{AudioFailure, DeviceId, GraphEpoch, Overflow, Read};
 
 use super::{Capture, Feed, capture};
@@ -59,6 +60,16 @@ fn drain(capture: &mut Capture) -> (Vec<f32>, Result<(), AudioFailure>) {
     }
 }
 
+fn drain_rest(capture: &mut Capture) -> AudioFailure {
+    loop {
+        match read(capture) {
+            Ok(Heard::End) => panic!("the take ended without a reason"),
+            Ok(_) => {}
+            Err(failure) => return failure,
+        }
+    }
+}
+
 #[test]
 fn stop_delivers_everything_recorded_before_it() {
     let (mut feed, mut capture) = open(48_000, 2, 48_000);
@@ -110,15 +121,45 @@ fn a_slow_reader_gets_the_accepted_audio_and_then_the_numbers() {
 }
 
 #[test]
+fn overflow_numbers_hold_while_the_reader_drains() {
+    const ROUNDS: usize = 20_000;
+    let mut refused = 0;
+    for round in 0..ROUNDS {
+        let (mut feed, mut capture) = open(16_000, 1, 64);
+        feed.admit(&[0.5_f32; 60], |sample| sample);
+        let go = AtomicBool::new(false);
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                go.store(true, Ordering::Release);
+                for _ in 0..round % 100 {
+                    hint::spin_loop();
+                }
+                feed.admit(&[0.5_f32; 8], |sample| sample);
+            });
+            while !go.load(Ordering::Acquire) {
+                hint::spin_loop();
+            }
+            let _ = read(&mut capture);
+        });
+        drop(feed);
+        if let AudioFailure::Overflow(overflow) = drain_rest(&mut capture) {
+            assert_eq!((overflow.limit, overflow.used), (64, 60));
+            assert_eq!(overflow.requested, 8);
+            refused += 1;
+        }
+    }
+    assert!(refused > 0);
+}
+
+#[test]
 fn a_lost_device_ends_with_its_reason_after_the_recorded_audio() {
     let (mut feed, mut capture) = open(48_000, 1, 48_000);
     feed.admit(&[0.5_f32; 480], |sample| sample);
-    let lost = AudioFailure::DeviceLost { device: device() };
-    feed.fault().set(lost.clone()).expect("the first failure");
+    feed.fault().report(ErrorKind::DeviceNotAvailable);
     drop(feed);
     let (audio, outcome) = drain(&mut capture);
     assert_eq!(audio.len(), 160);
-    assert_eq!(outcome, Err(lost));
+    assert_eq!(outcome, Err(AudioFailure::DeviceLost { device: device() }));
 }
 
 #[test]
@@ -170,10 +211,30 @@ fn whole_number_formats_keep_their_centre_and_range() {
 }
 
 #[test]
-fn a_capacity_that_cannot_exist_is_refused() {
-    let refused = capture(device(), GraphEpoch(1), 16_000, size(2), NonZeroUsize::MAX);
-    assert!(matches!(
-        refused.err(),
-        Some(AudioFailure::UnsupportedFormat { .. })
-    ));
+fn a_capacity_that_cannot_exist_is_refused_with_the_limit() {
+    let largest = isize::MAX as usize / 4;
+    for (channels, frames, limit) in [
+        (1, usize::MAX, largest),
+        (1, largest + 1, largest),
+        (2, usize::MAX, largest / 2),
+        (2, largest / 2 + 1, largest / 2),
+    ] {
+        let refused = capture(
+            device(),
+            GraphEpoch(1),
+            16_000,
+            size(channels),
+            size(frames),
+        );
+        let Some(AudioFailure::UnsupportedFormat { detail }) = refused.err() else {
+            panic!("{frames} frames of {channels} channels were accepted");
+        };
+        for number in [
+            format!("capacity_frames={frames} "),
+            format!("limit of {limit} frames"),
+            format!("channels={channels};"),
+        ] {
+            assert!(detail.contains(&number), "{detail}");
+        }
+    }
 }
