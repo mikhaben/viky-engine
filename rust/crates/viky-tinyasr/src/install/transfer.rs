@@ -151,11 +151,9 @@ pub(super) fn require_size(artifact: &'static Artifact, path: &Path) -> Result<(
     }
 }
 
-pub(super) fn sync_folder(path: &Path) -> Result<(), InstallError> {
+pub(super) fn sync_folder(path: &Path) -> io::Result<()> {
     if cfg!(unix) {
-        File::open(path)
-            .and_then(|folder| folder.sync_all())
-            .map_err(InstallError::at(path))?;
+        File::open(path)?.sync_all()?;
     }
     Ok(())
 }

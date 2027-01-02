@@ -51,6 +51,7 @@ pub(crate) trait Backend {
     fn finished(
         &self,
         choice: Choice,
+        detecting: Option<Self::Detector>,
         hints: &HintsSnapshot,
         pcm: &[f32],
         cancelled: &dyn Fn() -> bool,
@@ -59,6 +60,7 @@ pub(crate) trait Backend {
     fn recognize(
         &self,
         choice: Choice,
+        detecting: Option<Self::Detector>,
         hints: &HintsSnapshot,
         cancelled: &dyn Fn() -> bool,
         run: &mut dyn FnMut(&mut dyn Recognizer) -> Result<Transcript, Failure>,
@@ -74,18 +76,18 @@ pub(crate) fn transcribe(
 ) -> Result<Transcript, Failure> {
     check_cancelled(cancelled)?;
     let pcm = usable(audio)?;
-    let choice = match Route::new(packs, hints.language())? {
-        Route::Fixed(choice) => choice,
+    let (choice, detecting) = match Route::new(packs, hints.language())? {
+        Route::Fixed(choice) => (choice, None),
         Route::Detect(_) if pcm.is_empty() => return Ok(silence()),
         Route::Detect(candidates) => {
             let detector = backend.detector(packs, cancelled)?;
             match identify(&detector, pcm, &candidates.codes(), cancelled)? {
-                Some(language) => candidates.detected(&language)?,
+                Some(language) => (candidates.detected(&language)?, Some(detector)),
                 None => return Ok(silence()),
             }
         }
     };
-    backend.finished(choice, hints, pcm, cancelled)
+    backend.finished(choice, detecting, hints, pcm, cancelled)
 }
 
 pub(crate) fn live(
@@ -96,17 +98,17 @@ pub(crate) fn live(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Transcript, Failure> {
     check_cancelled(cancelled)?;
-    let (choice, opening) = match Route::new(packs, hints.language())? {
-        Route::Fixed(choice) => (choice, Opening::default()),
+    let (choice, opening, detecting) = match Route::new(packs, hints.language())? {
+        Route::Fixed(choice) => (choice, Opening::default(), None),
         Route::Detect(candidates) => {
             let detector = backend.detector(packs, cancelled)?;
             match Opening::listen(take, &detector, &candidates, cancelled)? {
-                Some(found) => found,
+                Some((choice, opening)) => (choice, opening, Some(detector)),
                 None => return Ok(silence()),
             }
         }
     };
-    backend.recognize(choice, hints, cancelled, &mut |recognizer| {
+    backend.recognize(choice, detecting, hints, cancelled, &mut |recognizer| {
         follow(take, recognizer, &opening, cancelled)
     })
 }

@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use tinyasr::{DEFAULT_BEAM, DEFAULT_CONTEXT_SCORE, Models, Transcription, lid};
 use viky_stt::{Failure, TimedWord, Transcript, TranscriptState};
 
@@ -21,16 +19,6 @@ impl Detector for lid::Model {
 
     fn language(&self, pcm: &[f32], candidates: &[&str]) -> Option<String> {
         self.detect(pcm, candidates).map(|(language, _)| language)
-    }
-}
-
-impl<Inner: Detector> Detector for Arc<Inner> {
-    fn speech_in(&self, pcm: &[f32]) -> Vec<(usize, usize)> {
-        Inner::speech_in(self, pcm)
-    }
-
-    fn language(&self, pcm: &[f32], candidates: &[&str]) -> Option<String> {
-        Inner::language(self, pcm, candidates)
     }
 }
 

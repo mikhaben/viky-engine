@@ -90,6 +90,7 @@ impl<'a> Backend for &'a Stage {
     fn finished(
         &self,
         choice: Choice,
+        _detecting: Option<Self::Detector>,
         _hints: &HintsSnapshot,
         pcm: &[f32],
         _cancelled: &dyn Fn() -> bool,
@@ -102,6 +103,7 @@ impl<'a> Backend for &'a Stage {
     fn recognize(
         &self,
         choice: Choice,
+        _detecting: Option<Self::Detector>,
         _hints: &HintsSnapshot,
         _cancelled: &dyn Fn() -> bool,
         run: &mut dyn FnMut(&mut dyn Recognizer) -> Result<Transcript, Failure>,

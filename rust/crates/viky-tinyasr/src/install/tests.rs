@@ -5,8 +5,10 @@ use std::sync::mpsc::channel;
 use std::thread;
 
 use sha2::{Digest, Sha256};
+use viky_stt::{Hints, HintsSnapshot, LiveSttEngine, LiveTake, Pcm, Transcript};
 
 use super::*;
+use crate::engine::tests::detecting;
 
 const SHARED: [(&str, &[u8]); 2] = [
     ("voice.gz", b"voice activity weights"),
@@ -33,6 +35,7 @@ impl Root {
         self.store_on(Disk {
             link: |source, destination| fs::hard_link(source, destination),
             write: transfer::write_all,
+            sync_folder: transfer::sync_folder,
         })
     }
 
@@ -71,7 +74,7 @@ fn manifest() -> Manifest {
     let pack = |id, file| Pack {
         id,
         name: id,
-        languages: &["en"],
+        languages: &["en", "ru"],
         model: artifact(file, payload(file)),
     };
     let [voice, language] = SHARED.map(|(file, bytes)| &*Box::leak(artifact(file, bytes).into()));
@@ -261,6 +264,7 @@ fn a_failed_install_publishes_nothing_and_names_its_cause() {
         let store = root.store_on(Disk {
             link: |source, destination| fs::hard_link(source, destination),
             write: write.unwrap_or(transfer::write_all),
+            sync_folder: transfer::sync_folder,
         });
         let error = install(&store, "one", &mut source).unwrap_err();
         assert_eq!(error.code(), code, "{error}");
@@ -398,6 +402,7 @@ fn only_a_disk_without_links_gets_a_verified_copy() {
     let store = root.store_on(Disk {
         link: |_, _| Err(io::ErrorKind::Unsupported.into()),
         write: transfer::write_all,
+        sync_folder: transfer::sync_folder,
     });
     installed(&store, "one");
     assert_eq!(installed(&store, "two"), ["two.gz"]);
@@ -412,6 +417,7 @@ fn only_a_disk_without_links_gets_a_verified_copy() {
     let store = root.store_on(Disk {
         link: |_, _| Err(io::ErrorKind::StorageFull.into()),
         write: transfer::write_all,
+        sync_folder: transfer::sync_folder,
     });
     installed(&store, "one");
     let error = install(&store, "two", &mut Source::honest()).unwrap_err();
@@ -437,19 +443,219 @@ fn a_damaged_sibling_is_never_reused_or_rewritten() {
     store.verify("one").unwrap();
 }
 
+fn copy_in(root: &Root, pack: &str) {
+    fs::create_dir(root.0.join(pack)).unwrap();
+    for file in [&format!("{pack}.gz"), "voice.gz", "language.gz"] {
+        fs::write(root.file(pack, file), payload(file)).unwrap();
+    }
+}
+
 #[test]
 fn a_folder_from_an_earlier_version_is_adopted_without_a_download() {
     let root = Root::new();
     let store = root.store();
-    fs::create_dir(root.0.join("one")).unwrap();
-    for file in ["one.gz", "voice.gz", "language.gz"] {
-        fs::write(root.file("one", file), payload(file)).unwrap();
-    }
+    copy_in(&root, "one");
     assert_eq!(store.status("one").unwrap(), Status::Unverified);
     assert!(installed(&store, "one").is_empty());
     assert_eq!(store.status("one").unwrap(), Status::Verified);
     fs::write(root.file("one", "one.gz"), b"short").unwrap();
     assert_eq!(store.status("one").unwrap(), Status::Damaged);
+}
+
+fn assert_stays_removed(root: &Root, store: PackStore) {
+    assert_eq!(store.status("one").unwrap(), Status::Absent);
+    drop(store);
+    let store = root.store();
+    installed(&store, "two");
+    store.remove("two").unwrap();
+    assert_eq!(store.status("one").unwrap(), Status::Absent);
+    assert!(!root.0.join("one").exists());
+    assert!(root.is_clean());
+}
+
+#[test]
+fn a_pack_this_store_did_not_install_is_really_removed() {
+    for adopt in [true, false] {
+        let root = Root::new();
+        let store = root.store();
+        copy_in(&root, "one");
+        if adopt {
+            assert!(installed(&store, "one").is_empty());
+        }
+        store.remove("one").unwrap();
+        assert_stays_removed(&root, store);
+    }
+}
+
+#[test]
+fn removing_an_interrupted_replacement_also_removes_its_earlier_copy() {
+    let root = Root::new();
+    let store = root.store();
+    installed(&store, "one");
+    let previous = root.0.join(WORK_FOLDER).join("one.previous");
+    fs::rename(root.0.join("one"), &previous).unwrap();
+    store.remove("one").unwrap();
+    assert!(!previous.exists());
+    assert_stays_removed(&root, store);
+}
+
+#[test]
+fn removing_from_a_root_that_does_not_exist_creates_nothing() {
+    let root = Root::new();
+    let missing = root.0.join("packs");
+    let store = PackStore::open(&missing).unwrap();
+    store.remove("en-ru-uk").unwrap();
+    assert!(!missing.exists());
+}
+
+fn is_the_root(folder: &Path) -> bool {
+    folder.join(WORK_FOLDER).exists()
+}
+
+fn full_at_the_last_sync(folder: &Path) -> io::Result<()> {
+    if is_the_root(folder) {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    transfer::sync_folder(folder)
+}
+
+fn full_with_staging_taken(folder: &Path) -> io::Result<()> {
+    if is_the_root(folder) {
+        fs::create_dir_all(folder.join(WORK_FOLDER).join("one").join("blocker"))?;
+    }
+    full_at_the_last_sync(folder)
+}
+
+fn store_syncing(root: &Root, sync_folder: fn(&Path) -> io::Result<()>) -> PackStore {
+    root.store_on(Disk {
+        link: |source, destination| fs::hard_link(source, destination),
+        write: transfer::write_all,
+        sync_folder,
+    })
+}
+
+#[test]
+fn a_failure_at_the_last_step_publishes_nothing() {
+    let root = Root::new();
+    let store = store_syncing(&root, full_at_the_last_sync);
+    let error = install(&store, "one", &mut Source::honest()).unwrap_err();
+    assert_eq!(error.code(), "model-disk-full", "{error}");
+    assert_eq!(store.status("one").unwrap(), Status::Absent);
+    drop(store);
+    let store = root.store();
+    assert_eq!(store.status("one").unwrap(), Status::Absent);
+    assert!(!root.0.join("one").exists() && root.is_clean());
+    assert_eq!(installed(&store, "one").len(), 3);
+}
+
+#[test]
+fn a_repair_that_fails_at_the_last_step_restores_the_earlier_folder() {
+    let root = Root::new();
+    copy_in(&root, "one");
+    fs::write(root.file("one", "one.gz"), b"partial").unwrap();
+    let store = store_syncing(&root, full_at_the_last_sync);
+    let error = install(&store, "one", &mut Source::honest()).unwrap_err();
+    assert_eq!(error.code(), "model-disk-full", "{error}");
+    assert_eq!(store.status("one").unwrap(), Status::Damaged);
+    drop(store);
+    let store = root.store();
+    installed(&store, "two");
+    assert_eq!(store.status("one").unwrap(), Status::Damaged);
+    assert_eq!(fs::read(root.file("one", "one.gz")).unwrap(), b"partial");
+    assert_eq!(
+        fs::read(root.file("one", "voice.gz")).unwrap(),
+        payload("voice.gz")
+    );
+    assert!(root.is_clean());
+    assert_eq!(installed(&store, "one"), ["one.gz"]);
+}
+
+#[test]
+fn a_rollback_that_fails_is_named_and_leaves_nothing_marked_verified() {
+    let root = Root::new();
+    let store = store_syncing(&root, full_with_staging_taken);
+    let error = install(&store, "one", &mut Source::honest()).unwrap_err();
+    let text = error.to_string();
+    let cause = io::Error::from(io::ErrorKind::StorageFull).to_string();
+    assert!(
+        text.contains(&cause) && text.contains("also failed"),
+        "{text}"
+    );
+    assert_eq!(store.status("one").unwrap(), Status::Unverified);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_earlier_folder_that_will_not_go_does_not_fail_a_good_install() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = Root::new();
+    let stuck = root.0.join("one").join("stuck");
+    fs::create_dir_all(stuck.join("inside")).unwrap();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o500)).unwrap();
+    let store = root.store();
+    let outcome = install(&store, "one", &mut Source::honest());
+    let left = root.0.join(WORK_FOLDER).join("one.previous").join("stuck");
+    if left.exists() {
+        fs::set_permissions(&left, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    outcome.unwrap();
+    assert_eq!(store.status("one").unwrap(), Status::Verified);
+    installed(&store, "two");
+    assert_eq!(store.status("one").unwrap(), Status::Verified);
+    assert!(root.is_clean());
+}
+
+struct Waiting<'a> {
+    opening: Option<Vec<f32>>,
+    current: Vec<f32>,
+    while_waiting: &'a dyn Fn(),
+}
+
+impl LiveTake for Waiting<'_> {
+    fn next(&mut self) -> Result<Option<Pcm<'_>>, Failure> {
+        let Some(opening) = self.opening.take() else {
+            (self.while_waiting)();
+            return Ok(None);
+        };
+        self.current = opening;
+        Ok(Some(Pcm {
+            mono: &self.current,
+            rate_hz: 16_000,
+        }))
+    }
+
+    fn update(&mut self, _visible: Transcript) -> Result<(), Failure> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_pack_choosing_a_language_cannot_be_removed_while_the_take_waits() {
+    let root = Root::new();
+    let store = root.store();
+    installed(&store, "one");
+    installed(&store, "two");
+    let packs = ["one", "two"].map(|id| pack_named(&store, id));
+    let engine = detecting(store.clone(), &packs, "en");
+    let waited = Cell::new(false);
+    let mut take = Waiting {
+        opening: Some(vec![0.0; 1_600]),
+        current: Vec::new(),
+        while_waiting: &|| {
+            let second = root.store();
+            assert_eq!(
+                second.remove("one").unwrap_err().code(),
+                "model-operation-in-use"
+            );
+            second.remove("two").unwrap();
+            waited.set(true);
+        },
+    };
+    let automatic = HintsSnapshot::freeze(&Hints::default());
+    let result = engine.live(&mut take, automatic, &|| false).unwrap();
+    assert!(waited.get() && result.text.is_empty());
+    store.remove("one").unwrap();
+    assert_eq!(store.status("one").unwrap(), Status::Absent);
 }
 
 #[test]
