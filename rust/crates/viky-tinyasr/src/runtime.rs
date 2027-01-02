@@ -1,5 +1,3 @@
-#![forbid(unsafe_code)]
-
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
@@ -13,13 +11,13 @@ const LANGUAGE_WINDOW_SAMPLES: usize = 30 * DECODE_CHUNK_SAMPLES;
 const MAX_INFLATED_BYTES: u64 = 256 * 1024 * 1024;
 const _: () = assert!(tinyasr::SAMPLE_RATE as f64 == viky_stt::LOCAL_SAMPLE_RATE);
 
-pub(super) struct Runtime {
+pub struct Runtime {
     models: Models,
     language_id: lid::Model,
 }
 
 impl Runtime {
-    pub(super) fn load(path: &Path) -> Result<Self, EngineFailure> {
+    pub fn load(path: &Path) -> Result<Self, EngineFailure> {
         let directory = path.parent().ok_or_else(|| {
             failure(
                 "model-path-invalid",
@@ -47,7 +45,7 @@ impl Runtime {
         })
     }
 
-    pub(super) fn decode(
+    pub fn decode(
         &self,
         pcm: &[f32],
         language: Option<&str>,

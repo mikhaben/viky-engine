@@ -1,5 +1,3 @@
-mod runtime;
-
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::Path;
@@ -8,13 +6,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::{ptr, sync};
 
 use viky_core::{EngineFailure, Transcript};
+use viky_tinyasr::Runtime;
 
 use crate::abi::*;
 use crate::decode::{optional_text, required_text, span};
 use crate::encode::BatchStorage;
 use crate::{contained, is_usable};
-
-use runtime::Runtime;
 
 static MODELS: Mutex<BTreeMap<u64, Arc<Runtime>>> = Mutex::new(BTreeMap::new());
 static NEXT_MODEL: AtomicU64 = AtomicU64::new(1);

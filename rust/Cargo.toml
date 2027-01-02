@@ -10,6 +10,7 @@ members = [
     "crates/viky-meeting",
     "crates/viky-models",
     "crates/viky-stt",
+    "crates/viky-tinyasr",
     "crates/viky-tts",
 ]
 
@@ -26,6 +27,7 @@ viky-local = { path = "crates/viky-local" }
 viky-meeting = { path = "crates/viky-meeting" }
 viky-models = { path = "crates/viky-models" }
 viky-stt = { path = "crates/viky-stt" }
+viky-tinyasr = { path = "crates/viky-tinyasr" }
 viky-tts = { path = "crates/viky-tts" }
 
 [workspace.lints.rust]

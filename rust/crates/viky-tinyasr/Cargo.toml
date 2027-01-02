@@ -1,0 +1,16 @@
+[package]
+name = "viky-tinyasr"
+version.workspace = true
+edition.workspace = true
+rust-version = "1.89"
+description = "TinyASR speech recognition for Viky Engine"
+publish.workspace = true
+
+[dependencies]
+flate2 = "1.1.5"
+tinyasr = { path = "../../vendor/tinyasr" }
+viky-core.workspace = true
+viky-stt.workspace = true
+
+[lints]
+workspace = true

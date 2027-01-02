@@ -76,13 +76,12 @@ version = "0.1.0"
 name = "viky-ffi"
 version = "0.1.0"
 dependencies = [
- "flate2",
- "tinyasr",
  "viky-audio",
  "viky-core",
  "viky-meeting",
  "viky-models",
  "viky-stt",
+ "viky-tinyasr",
  "viky-tts",
 ]
 
@@ -106,6 +105,16 @@ name = "viky-stt"
 version = "0.1.0"
 dependencies = [
  "viky-core",
+]
+
+[[package]]
+name = "viky-tinyasr"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "tinyasr",
+ "viky-core",
+ "viky-stt",
 ]
 
 [[package]]
