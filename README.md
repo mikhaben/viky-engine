@@ -24,11 +24,16 @@ the boundary.
 
 **Apple adapters** implement Core's contracts using AVFoundation, Core ML and provider transports.
 
-- `VikyEngineAppleAudio` — `AppleAudioInput` and device selection;
+- `VikyEngineAppleAudio` — `AppleAudioInput`, the microphone list and its changes, microphone permission, and
+  the Bluetooth microphone hold;
 - `VikyEngineAppleSTT` — local and cloud speech-to-text adapters;
 - `VikyEngineAppleTTS` — local, cloud, and system speech synthesis adapters;
 - `VikyEngineAppleSupport` — public shared key-verification/HTTP/codec types and package-internal
   infrastructure used by STT and TTS.
+
+`VikyEngineAppleDesktop` is separate from the engine contracts. It pastes text into the app in front or a chosen
+app, keeps secrets in the Keychain and reads the Accessibility and event-posting permissions. No other product
+links it, so an app asks for it by name.
 
 `VikyEngineAppleSTT` and `VikyEngineAppleTTS` re-export one product per provider family. Import a
 family product when the app needs only that family:

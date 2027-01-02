@@ -19,6 +19,11 @@ Apps assemble an engine session to transcribe a turn or play a speech request.
   the monitor to listening. Disarm to close the monitor's capture.
 - Inject a recognition adapter through `EngineModules` or call `transcribe` directly. The Rust-backed
   Swift adapters implement Core's `STTEngine` contract.
+- Deliver text with [Paster](../../Sources/VikyEngineAppleDesktop/Paster.swift) from `VikyEngineAppleDesktop`.
+  `deliver` writes the clipboard, pastes into the app in front or the one the take started in, and can put the old
+  clipboard back. [pasteExisting](../../Sources/VikyEngineAppleDesktop/TargetedPaste.swift) sends only the paste keys to
+  one process and never touches the clipboard. `swift test --filter VikyEngineAppleDesktopTests` covers both on a
+  private pasteboard.
 - Send `speak` or `speak.cancel` to a `RustSession` or `EngineSession` that has both a TTS engine and
   an audio output. Speech can run during a turn. For a per-request adapter and a ticket, call
   `RustSpeechSession.speak(_:using:mode:)`. TTS adapters can also provide PCM directly.
@@ -80,6 +85,21 @@ Apps assemble an engine session to transcribe a turn or play a speech request.
   or utterance that owns the microphone before it looks up devices. A
   [relay](../../Bindings/Swift/Sources/VikyRustCore/DeviceEventRelay.swift) then passes the event to that
   owner, or drops it if the owner has finished.
+- [MicrophoneCatalog](../../Sources/VikyEngineAppleAudio/MicrophoneCatalog.swift) resolves a saved microphone, then
+  one of the same model, then the system default. [RecordingMicrophoneCache](../../Sources/VikyEngineAppleAudio/RecordingMicrophoneCache.swift)
+  lists microphones off the main thread and drops a scan that a newer one overtook.
+  [CaptureDeviceObserver](../../Sources/VikyEngineAppleAudio/CaptureDeviceObserver.swift) reports a lost microphone to
+  whoever owned it when it was lost. [MicrophoneAuthorization](../../Sources/VikyEngineAppleAudio/MicrophoneAuthorization.swift)
+  reads the permission without prompting, and asks only through `request()`.
+- [BluetoothMicHold](../../Sources/VikyEngineAppleAudio/BluetoothMicHold.swift) keeps a Bluetooth microphone open between
+  takes. It starts only when the app arms it. [CaptureCueRoute](../../Sources/VikyEngineAppleAudio/CaptureCueRoute.swift)
+  tells the app whether a start sound would play over Bluetooth.
+- [CaptureRuntime](../../Bindings/Swift/Sources/VikyRustCore/CaptureRuntime.swift) gives takes and monitors one shared
+  microphone. `OpenCapture` is a session whose events are already subscribed. `MicrophoneHandoff` makes a new take wait
+  until earlier ones have opened or closed.
+- [ManagedSTT and ManagedTTS](../../Bindings/Swift/Sources/VikyRustCore/ManagedEngines.swift) keep a model installed
+  while an engine uses it, including work that outlives a cancel. [ModelUse](../../Bindings/Swift/Sources/VikyRustCore/ModelUse.swift)
+  does the same for any other operation.
 - For a manual take, `LeasedAudioInput.captureTiming.firstSampleNanoseconds` gives the host time
   of the first accepted sample, including any leading trim. Add the word's start offset in
   nanoseconds to estimate its host time. `maximumObservedOffsetNanoseconds` measures the largest
@@ -114,6 +134,9 @@ Use the [local test prerequisites and bridge commands](../../test/TESTING.md#rus
   without disturbing each other, and that a fatal speech failure ends the live turn once.
 - Run the bridge suite `SessionReliabilityTests`. Check that a stalled subscriber still receives one
   terminal for the live turn and one for the live speech, in either order.
+- Run `swift test --filter 'MicrophoneListTests|BluetoothMicHoldTests'` and the bridge suites `CaptureRuntimeTests`,
+  `ManagedEnginesTests` and `RecognitionWordTimingTests`. Check stale scans, loss ownership, idle release, take handoff,
+  models kept through a cancel, and word times that stay with their own take.
 - Run `swift test --filter DirectInputTests`. Check authorized direct Bluetooth selection and that
   a packet crossing the open request retains its exact post-open native PCM suffix.
 - Keep the scenario and Swift Testing logs as proof.
@@ -162,6 +185,8 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
   adapter, [TinyASRSTTEngine](../../Bindings/Swift/Sources/VikyRustRecognition/TinyASRSTTEngine.swift)
   and `RustCloudSTTEngine` expect a completed take. TinyASR chooses one language per take
   from the installed pack. `RustRealtimeSTTEngine` handles OpenAI realtime STT.
+  `RustCloudSTTEngine(wordTimings:)` returns the provider's word times for a take sent as one upload. It is off by
+  default, and a take sent in several parts has none.
   The local and upload routes snapshot hints as the take starts. Supply the route and host credentials
   explicitly. A qualified speech detector can flag suspicious blank results where that route supports it.
 - A speech refusal throws from `RustSpeechSession.speak`. A `RustSession` reports it as an event.
