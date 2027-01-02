@@ -3,6 +3,7 @@
 
 mod capture;
 mod device;
+mod fault;
 mod microphone;
 
 pub use device::{InputDevice, Selection, inputs};

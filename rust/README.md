@@ -58,7 +58,8 @@ your program keeps its own HTTP client, proxy and limits.
 - An install is checked against the published SHA-256 before it appears. A cancelled or failed
   install leaves no pack.
 - Packs share two common files through hard links. A volume without hard links gets copies.
-- `remove` fails while a recognizer uses the pack. Call `unload` first.
+- `remove` fails while `prepare` or a take is using the pack, including a live take that is still
+  choosing its language. Finish or cancel the take, then remove the pack. `unload` only frees memory.
 - Let one process change a folder at a time. A lease protects a pack only inside its own process.
 
 ## Microphone

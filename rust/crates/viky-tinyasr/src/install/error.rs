@@ -77,6 +77,11 @@ impl InstallError {
             source,
         }
     }
+
+    pub(super) fn not_undone(path: &Path, cause: &Self, failed: &io::Error) -> Self {
+        let detail = format!("{cause}; putting the earlier state back also failed: {failed}");
+        Self::at(path)(io::Error::new(failed.kind(), detail))
+    }
 }
 
 impl fmt::Display for InstallError {

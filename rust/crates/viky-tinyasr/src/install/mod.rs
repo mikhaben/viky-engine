@@ -17,7 +17,7 @@ pub use error::InstallError;
 use crate::catalog::{Artifact, LANGUAGE_ID, Pack, VOICE_ACTIVITY, catalog};
 use crate::files::FileStamp;
 use crate::provider::ModelProvider;
-use transfer::{check_cancelled, sync_folder};
+use transfer::check_cancelled;
 
 const FAMILY: &str = "tinyasr";
 const LOCK_FILE: &str = ".lock";
@@ -74,6 +74,7 @@ struct Manifest {
 struct Disk {
     link: fn(&Path, &Path) -> io::Result<()>,
     write: fn(&mut File, &[u8]) -> io::Result<()>,
+    sync_folder: fn(&Path) -> io::Result<()>,
 }
 
 #[derive(Debug, Default)]
@@ -98,6 +99,7 @@ impl PackStore {
         let disk = Disk {
             link: |source, destination| fs::hard_link(source, destination),
             write: transfer::write_all,
+            sync_folder: transfer::sync_folder,
         };
         Self::open_with(root.as_ref(), manifest, disk)
     }
@@ -184,21 +186,30 @@ impl PackStore {
     pub fn remove(&self, id: &str) -> Result<(), InstallError> {
         let store = &self.inner;
         let pack = store.pack(id)?;
+        let root = &store.root;
+        if !root.try_exists().map_err(InstallError::at(root))? {
+            return Ok(());
+        }
+        let _changing = store
+            .try_change()?
+            .ok_or_else(|| InstallError::Busy { root: root.clone() })?;
+        store.recover()?;
         if !store.has_folder(pack)? {
             return Ok(());
         }
-        let _changing = store.try_change()?.ok_or_else(|| InstallError::Busy {
-            root: store.root.clone(),
-        })?;
-        store.recover()?;
         let _removing = Inner::hold(store, Operation::Remove, pack)?;
         store.state().verified.remove(pack.id);
+        let work = root.join(WORK_FOLDER);
+        fs::create_dir_all(&work).map_err(InstallError::at(&work))?;
         let (folder, removed) = (store.folder(pack), store.work(pack, ".removed"));
-        match fs::rename(&folder, &removed) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            renamed => renamed.map_err(InstallError::at(&folder))?,
+        if let Err(error) = fs::rename(&folder, &removed) {
+            return if store.has_folder(pack)? {
+                Err(InstallError::at(&folder)(error))
+            } else {
+                Ok(())
+            };
         }
-        sync_folder(&store.root)?;
+        store.sync(root)?;
         remove_folder(&removed)
     }
 }
@@ -374,7 +385,11 @@ impl Inner {
             done += artifact.bytes;
             uncommitted(done);
         }
-        sync_folder(staging)
+        self.sync(staging)
+    }
+
+    fn sync(&self, folder: &Path) -> Result<(), InstallError> {
+        (self.disk.sync_folder)(folder).map_err(InstallError::at(folder))
     }
 
     fn reuse(
@@ -408,16 +423,36 @@ impl Inner {
         if replaces {
             fs::rename(&folder, &previous).map_err(InstallError::at(&folder))?;
         }
-        if let Err(error) = fs::rename(staging, &folder) {
-            if replaces {
-                fs::rename(&previous, &folder).map_err(InstallError::at(&folder))?;
+        let published = fs::rename(staging, &folder)
+            .map_err(InstallError::at(&folder))
+            .and_then(|()| {
+                let stamps = self.stamps(pack)?;
+                self.sync(&self.root)?;
+                Ok(stamps)
+            });
+        match published {
+            Ok(stamps) => {
+                self.state().verified.insert(pack.id, stamps);
+                let _ = remove_folder(&previous);
+                Ok(())
             }
-            return Err(InstallError::at(&folder)(error));
+            Err(error) => {
+                self.take_back(pack, staging, replaces)
+                    .map_err(|failed| InstallError::not_undone(&folder, &error, &failed))?;
+                Err(error)
+            }
         }
-        let stamps = self.stamps(pack)?;
-        self.state().verified.insert(pack.id, stamps);
-        sync_folder(&self.root)?;
-        remove_folder(&previous)
+    }
+
+    fn take_back(&self, pack: &Pack, staging: &Path, replaces: bool) -> io::Result<()> {
+        let folder = self.folder(pack);
+        if folder.try_exists()? {
+            fs::rename(&folder, staging)?;
+        }
+        if replaces {
+            fs::rename(self.work(pack, ".previous"), &folder)?;
+        }
+        Ok(())
     }
 }
 

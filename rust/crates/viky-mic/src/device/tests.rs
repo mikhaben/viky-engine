@@ -1,7 +1,7 @@
 use cpal::{ErrorKind, SampleFormat, SupportedBufferSize, SupportedStreamConfigRange};
 use viky_audio::{AudioFailure, DeviceId};
 
-use super::{closest, opening, recording};
+use super::{closest, opening};
 
 fn range(channels: u16, low: u32, high: u32, format: SampleFormat) -> SupportedStreamConfigRange {
     SupportedStreamConfigRange::new(channels, low, high, SupportedBufferSize::Unknown, format)
@@ -33,21 +33,8 @@ fn the_format_nearest_to_speech_is_chosen() {
 }
 
 #[test]
-fn every_fault_keeps_its_meaning() {
+fn a_refused_start_names_its_cause() {
     let device = DeviceId::new("test:microphone");
-    let lost = |kind: ErrorKind| recording(&kind.into(), &device).map(|failure| failure.code());
-    assert_eq!(
-        lost(ErrorKind::DeviceNotAvailable),
-        Some("input-device-lost")
-    );
-    assert_eq!(lost(ErrorKind::Xrun), Some("input-interrupted"));
-    assert_eq!(lost(ErrorKind::DeviceChanged), Some("input-interrupted"));
-    assert_eq!(
-        lost(ErrorKind::StreamInvalidated),
-        Some("input-interrupted")
-    );
-    assert_eq!(lost(ErrorKind::BackendError), Some("input-backend-failed"));
-    assert_eq!(lost(ErrorKind::RealtimeDenied), None);
     assert_eq!(
         opening(&ErrorKind::DeviceNotAvailable.into(), Some(&device)),
         AudioFailure::DeviceMissing {

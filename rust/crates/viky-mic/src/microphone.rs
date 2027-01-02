@@ -2,11 +2,11 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cpal::traits::{DeviceTrait, StreamTrait};
-use cpal::{FromSample, Sample, SampleFormat, SizedSample};
+use cpal::{FromSample, InputCallbackInfo, Sample, SampleFormat, SizedSample};
 use viky_audio::{AudioFailure, AudioSource, DeviceId, GraphEpoch, Read};
 
 use crate::capture::{Capture, Feed, capture};
-use crate::device::{Selection, find, opening, recording, recording_format};
+use crate::device::{Selection, find, opening, recording_format};
 
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 
@@ -53,28 +53,35 @@ fn start<T>(
     device: &cpal::Device,
     id: &DeviceId,
     config: cpal::StreamConfig,
-    mut feed: Feed,
+    feed: Feed,
 ) -> Result<cpal::Stream, AudioFailure>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
-    let fault = feed.fault();
-    let source = id.clone();
+    let (heard, failed) = callbacks::<T>(feed);
     let stream = device
-        .build_input_stream(
-            config,
-            move |samples: &[T], _| feed.admit(samples, f32::from_sample),
-            move |error| {
-                if let Some(failure) = recording(&error, &source) {
-                    let _ = fault.set(failure);
-                }
-            },
-            None,
-        )
+        .build_input_stream(config, heard, failed, None)
         .map_err(|error| opening(&error, Some(id)))?;
     stream.play().map_err(|error| opening(&error, Some(id)))?;
     Ok(stream)
+}
+
+fn callbacks<T>(
+    mut feed: Feed,
+) -> (
+    impl FnMut(&[T], &InputCallbackInfo) + Send + 'static,
+    impl FnMut(cpal::Error) + Send + 'static,
+)
+where
+    T: SizedSample,
+    f32: FromSample<T>,
+{
+    let fault = feed.fault();
+    (
+        move |samples: &[T], _: &InputCallbackInfo| feed.admit(samples, f32::from_sample),
+        move |error: cpal::Error| fault.report(error.kind()),
+    )
 }
 
 impl AudioSource for Microphone {
@@ -93,3 +100,6 @@ impl AudioSource for Microphone {
         self.capture.discard();
     }
 }
+
+#[cfg(test)]
+mod tests;

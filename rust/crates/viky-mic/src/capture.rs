@@ -1,15 +1,18 @@
 use std::num::NonZeroUsize;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
+use rtrb::chunks::ChunkError;
 use rtrb::{Consumer, Producer, RingBuffer};
-use viky_audio::{AudioFailure, DeviceId, GraphEpoch, Overflow, Packet, Read};
+use viky_audio::{AudioFailure, DeviceId, GraphEpoch, Packet, Read};
 use viky_pcm::{FormatError, Mono16k};
 
-pub(crate) type Fault = Arc<OnceLock<AudioFailure>>;
+use crate::fault::Fault;
+
+const MOST_SAMPLES: usize = isize::MAX as usize / size_of::<f32>();
 
 pub(crate) struct Feed {
     ring: Producer<f32>,
-    fault: Fault,
+    fault: Arc<Fault>,
     channels: NonZeroUsize,
 }
 
@@ -17,7 +20,8 @@ pub(crate) struct Capture {
     device: DeviceId,
     epoch: GraphEpoch,
     ring: Consumer<f32>,
-    fault: Fault,
+    limit_frames: usize,
+    fault: Arc<Fault>,
     converter: Option<Mono16k>,
     converted: Vec<f32>,
     next_sample: i64,
@@ -32,16 +36,17 @@ pub(crate) fn capture(
     capacity_frames: NonZeroUsize,
 ) -> Result<(Feed, Capture), AudioFailure> {
     let converter = Mono16k::new(input_hz, channels).map_err(unsupported)?;
-    let capacity = capacity_frames
-        .get()
-        .checked_mul(channels.get())
-        .ok_or_else(|| AudioFailure::UnsupportedFormat {
+    let limit_frames = capacity_frames.get();
+    let most_frames = MOST_SAMPLES / channels;
+    if limit_frames > most_frames {
+        return Err(AudioFailure::UnsupportedFormat {
             detail: format!(
-                "capacity_frames={capacity_frames} with channels={channels} is too large"
+                "capacity_frames={limit_frames} is over the limit of {most_frames} frames for channels={channels}; pass a smaller capacity"
             ),
-        })?;
-    let (producer, consumer) = RingBuffer::new(capacity);
-    let fault = Fault::default();
+        });
+    }
+    let (producer, consumer) = RingBuffer::new(limit_frames * channels.get());
+    let fault = Arc::<Fault>::default();
     let feed = Feed {
         ring: producer,
         fault: Arc::clone(&fault),
@@ -51,6 +56,7 @@ pub(crate) fn capture(
         device,
         epoch,
         ring: consumer,
+        limit_frames,
         fault,
         converter: Some(converter),
         converted: Vec::new(),
@@ -67,25 +73,22 @@ fn unsupported(error: FormatError) -> AudioFailure {
 }
 
 impl Feed {
-    pub(crate) fn fault(&self) -> Fault {
+    pub(crate) fn fault(&self) -> Arc<Fault> {
         Arc::clone(&self.fault)
     }
 
     pub(crate) fn admit<T: Copy>(&mut self, interleaved: &[T], sample: impl Fn(T) -> f32) {
-        if self.fault.get().is_some() {
+        if self.fault.is_raised() {
             return;
         }
         match self.ring.write_chunk_uninit(interleaved.len()) {
             Ok(chunk) => {
                 chunk.fill_from_iter(interleaved.iter().map(|value| sample(*value)));
             }
-            Err(_) => {
-                let limit = self.ring.buffer().capacity();
-                let _ = self.fault.set(AudioFailure::Overflow(Overflow {
-                    limit: limit / self.channels,
-                    used: (limit - self.ring.slots()) / self.channels,
-                    requested: interleaved.len() / self.channels,
-                }));
+            Err(ChunkError::TooFewSlots(free)) => {
+                let used = self.ring.buffer().capacity() - free;
+                self.fault
+                    .overflow(used / self.channels, interleaved.len() / self.channels);
             }
         }
     }
@@ -99,12 +102,16 @@ impl Capture {
     pub(crate) fn discard(&mut self) {
         self.stopped = true;
         self.converter = None;
-        self.fault = Fault::default();
+        self.fault = Arc::default();
+    }
+
+    pub(crate) fn fault(&self) -> Option<AudioFailure> {
+        self.fault.failure(&self.device, self.limit_frames)
     }
 
     pub(crate) fn read(&mut self) -> Result<Read<'_>, AudioFailure> {
         self.converted.clear();
-        let fault = self.fault.get().cloned();
+        let fault = self.fault();
         let closed = self.ring.is_abandoned();
         if let Some(converter) = &mut self.converter
             && let Ok(chunk) = self.ring.read_chunk(self.ring.slots())
