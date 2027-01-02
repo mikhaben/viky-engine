@@ -1,5 +1,5 @@
 @MainActor
-public final class SettlementLatch {
+public final class CompletionLatch {
     public private(set) var isSettled = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 

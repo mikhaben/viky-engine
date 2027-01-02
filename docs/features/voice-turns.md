@@ -88,7 +88,7 @@ Apps assemble an engine session to transcribe a turn or play a speech request.
 - [MicrophoneCatalog](../../Sources/VikyEngineAppleAudio/MicrophoneCatalog.swift) resolves a saved microphone, then
   one of the same model, then the system default. [RecordingMicrophoneCache](../../Sources/VikyEngineAppleAudio/RecordingMicrophoneCache.swift)
   lists microphones off the main thread and drops a scan that a newer one overtook.
-  [CaptureDeviceObserver](../../Sources/VikyEngineAppleAudio/CaptureDeviceObserver.swift) reports a lost microphone to
+  [CaptureDeviceMonitor](../../Sources/VikyEngineAppleAudio/CaptureDeviceMonitor.swift) reports a lost microphone to
   whoever owned it when it was lost. [MicrophoneAuthorization](../../Sources/VikyEngineAppleAudio/MicrophoneAuthorization.swift)
   reads the permission without prompting, and asks only through `request()`.
 - [BluetoothMicHold](../../Sources/VikyEngineAppleAudio/BluetoothMicHold.swift) keeps a Bluetooth microphone open between

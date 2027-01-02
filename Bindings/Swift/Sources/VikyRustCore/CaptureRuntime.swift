@@ -2,12 +2,12 @@ import VikyEngineCore
 
 @MainActor
 public final class MicrophoneHandoff {
-    private var transitions: [SettlementLatch] = []
+    private var transitions: [CompletionLatch] = []
 
     public init() {}
 
-    public func begin() -> SettlementLatch {
-        let transition = SettlementLatch()
+    public func begin() -> CompletionLatch {
+        let transition = CompletionLatch()
         transitions.removeAll { $0.isSettled }
         transitions.append(transition)
         return transition

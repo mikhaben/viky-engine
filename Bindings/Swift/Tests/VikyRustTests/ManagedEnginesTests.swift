@@ -95,12 +95,12 @@ private let refusal = EngineFailure(
 private func refuseLease() async throws(EngineFailure) -> ModelLease? { throw refusal }
 
 private final class LingeringWork: Sendable {
-    let finish: SettlementLatch
+    let finish: CompletionLatch
     private let startCount = Mutex(0)
 
     @MainActor
     init() {
-        finish = SettlementLatch()
+        finish = CompletionLatch()
     }
 
     var starts: Int { startCount.withLock { $0 } }

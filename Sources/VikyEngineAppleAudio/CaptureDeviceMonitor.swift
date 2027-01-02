@@ -5,7 +5,7 @@ extension Notification.Name {
 }
 
 @MainActor
-public final class CaptureDeviceObserver {
+public final class CaptureDeviceMonitor {
     public typealias OnLoss = @MainActor @Sendable (_ deviceUID: String) -> Void
 
     private let center: NotificationCenter

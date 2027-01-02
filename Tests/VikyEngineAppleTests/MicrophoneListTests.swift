@@ -82,7 +82,7 @@ struct MicrophoneListTests {
         let center = NotificationCenter()
         let owner = Mutex<String?>("first")
         let (losses, lossSignal) = AsyncStream<[String]>.makeStream()
-        let observer = CaptureDeviceObserver(
+        let observer = CaptureDeviceMonitor(
             center: center,
             recipient: {
                 guard let owned = owner.withLock({ $0 }) else { return nil }
@@ -104,7 +104,7 @@ struct MicrophoneListTests {
     @Test func aLossNobodyOwnsIsNotLookedUp() {
         let center = NotificationCenter()
         let lookups = Mutex(0)
-        let observer = CaptureDeviceObserver(
+        let observer = CaptureDeviceMonitor(
             center: center, recipient: { nil },
             deviceUID: { _ in
                 lookups.withLock { $0 += 1 }

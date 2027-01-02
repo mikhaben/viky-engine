@@ -11,7 +11,7 @@ struct CaptureRuntimeTests {
     }
 
     @Test func aSettledLatchNeverSuspendsAndSettlingTwiceIsHarmless() async {
-        let latch = SettlementLatch()
+        let latch = CompletionLatch()
         latch.settle()
         latch.settle()
         #expect(latch.isSettled)
@@ -19,7 +19,7 @@ struct CaptureRuntimeTests {
     }
 
     @Test func tailsRunInOrderWhateverOrderTheyStartIn() async {
-        let latches = [SettlementLatch(), SettlementLatch(), SettlementLatch()]
+        let latches = [CompletionLatch(), CompletionLatch(), CompletionLatch()]
         var order: [Int] = []
         let third = Task {
             await latches[1].wait()
