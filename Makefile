@@ -39,9 +39,9 @@ rust-check:
 	cd rust && for scenario in $(RUST_SCENARIOS); do cargo run --locked -p viky-cli -- $$scenario || exit 1; done
 
 rust-fixtures:
-	cd $(RUST_FIXTURES)/daemon && cargo fmt --check
-	cd $(RUST_FIXTURES)/daemon && cargo clippy --locked -- -D warnings
-	cargo run --locked --manifest-path $(RUST_FIXTURES)/daemon/Cargo.toml
+	for fixture in daemon desktop; do \
+		(cd $(RUST_FIXTURES)/$$fixture && cargo fmt --check && cargo clippy --locked -- -D warnings && cargo run --locked) || exit 1; \
+	done
 
 bridge:
 	bash scripts/build-rust-bridge.sh

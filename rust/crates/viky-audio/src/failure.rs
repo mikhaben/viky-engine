@@ -38,6 +38,22 @@ pub enum AudioFailure {
     InvalidSpeechThreshold {
         dbfs: f32,
     },
+    DeviceMissing {
+        device: Option<DeviceId>,
+    },
+    DeviceLost {
+        device: DeviceId,
+    },
+    PermissionDenied,
+    UnsupportedFormat {
+        detail: String,
+    },
+    Interrupted {
+        detail: String,
+    },
+    Backend {
+        detail: String,
+    },
 }
 
 impl AudioFailure {
@@ -53,6 +69,12 @@ impl AudioFailure {
             Self::Overflow(_) => "input-audio-overflow",
             Self::ActivationInUse { .. } => "input-activation-in-use",
             Self::InvalidSpeechThreshold { .. } => "input-activation-policy",
+            Self::DeviceMissing { .. } => "input-device-missing",
+            Self::DeviceLost { .. } => "input-device-lost",
+            Self::PermissionDenied => "input-permission-denied",
+            Self::UnsupportedFormat { .. } => "input-format-unsupported",
+            Self::Interrupted { .. } => "input-interrupted",
+            Self::Backend { .. } => "input-backend-failed",
         }
     }
 }
@@ -99,6 +121,23 @@ impl fmt::Display for AudioFailure {
             Self::InvalidSpeechThreshold { dbfs } => {
                 write!(f, "speech_threshold_dbfs={dbfs}, allowed finite dBFS")
             }
+            Self::DeviceMissing {
+                device: Some(device),
+            } => write!(f, "the chosen input {device} is not connected"),
+            Self::DeviceMissing { device: None } => {
+                f.write_str("this computer has no default audio input")
+            }
+            Self::DeviceLost { device } => {
+                write!(f, "the input {device} was disconnected while recording")
+            }
+            Self::PermissionDenied => {
+                f.write_str("the system denied access to the microphone; allow it for this app")
+            }
+            Self::UnsupportedFormat { detail } => {
+                write!(f, "the input format cannot be recorded: {detail}")
+            }
+            Self::Interrupted { detail } => write!(f, "the recording was interrupted: {detail}"),
+            Self::Backend { detail } => write!(f, "the audio system failed: {detail}"),
         }
     }
 }
@@ -115,7 +154,13 @@ impl Error for AudioFailure {
             | Self::PositionOverflow { .. }
             | Self::ClockReversed { .. }
             | Self::ActivationInUse { .. }
-            | Self::InvalidSpeechThreshold { .. } => None,
+            | Self::InvalidSpeechThreshold { .. }
+            | Self::DeviceMissing { .. }
+            | Self::DeviceLost { .. }
+            | Self::PermissionDenied
+            | Self::UnsupportedFormat { .. }
+            | Self::Interrupted { .. }
+            | Self::Backend { .. } => None,
         }
     }
 }

@@ -1,0 +1,13 @@
+[package]
+name = "viky-pcm"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Streaming conversion of any audio rate and channel count to mono 16 kHz"
+publish = false
+
+[dependencies]
+rubato = "0.16.2"
+
+[lints]
+workspace = true

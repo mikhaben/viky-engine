@@ -1,0 +1,16 @@
+[package]
+name = "viky-mic"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+description = "Desktop microphone capture on macOS and Linux as mono 16 kHz audio"
+publish = false
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+cpal = { version = "0.18.2", default-features = false }
+rtrb = "0.3.2"
+viky-audio.workspace = true
+viky-pcm.workspace = true
+
+[lints]
+workspace = true
