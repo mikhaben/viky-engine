@@ -212,10 +212,13 @@ Pick the products the host needs:
 - `VikyRustCore` holds `RustSession`, capture, input arbitration, `RustSpeechSession`,
   `RustMeetingSession` and `RustModelCoordinator`. It links Core, AppleAudio, AppleSupport and
   AppleTTSSupport, and no STT or TTS provider.
-- `VikyRustRecognition` adds `RustLocalSTTEngine`, `TinyASRSTTEngine`, `RustCloudSTTEngine` and `RustRealtimeSTTEngine`
+- `VikyRustRecognition` adds `RustLocalSTTEngine`, `RustCloudSTTEngine` and `RustRealtimeSTTEngine`
   over `VikyEngineAppleSTTSupport`. Pair it with the provider family the app runs.
+- `VikyRustTinyASR` adds `TinyASRSTTEngine` and the downloadable packs. An optimized app that does not
+  import it ships none of the TinyASR engine or its pack list. About 42 KB of installer code stays in
+  `VikyEngineAppleSupport`.
 - `VikyRustAppleMeeting` adapts the Apple meeting modules for `RustMeetingSession`.
-- `VikyRust` re-exports `VikyRustCore` and `VikyRustRecognition` and keeps the model-based
+- `VikyRust` re-exports `VikyRustCore`, `VikyRustRecognition` and `VikyRustTinyASR` and keeps the model-based
   initializers. It depends on the full Apple STT and TTS products, including WhisperKit.
 
 A Parakeet dictation host depends on `VikyEngineCore`, `VikyEngineAppleAudio`, `VikyEngineAppleFluidSTT`,
@@ -261,6 +264,9 @@ runs this route on synthetic audio.
   model directory and receipt location. [Model ownership and leases](docs/features/model-installation.md).
 
 ## Native Rust clients
+
+The [Rust guide](rust/README.md) lists which crate to import for TinyASR, a microphone, audio conversion
+or the recognition contracts, on macOS and Linux.
 
 Enable the `core` feature on `viky-stt` to [feed recognition results into a session](rust/crates/viky-stt/README.md).
 The same feature on `viky-tts` and `viky-meeting` converts failures to and from

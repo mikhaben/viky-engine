@@ -12,8 +12,16 @@ The full local gate is `heavy -- make check`. `heavy` is the maintainer's limite
 and the configured CLI scenarios through `make rust-check`. The source check fails when a
 workspace member does not inherit the workspace lints with `[lints] workspace = true`, or when a
 Rust file passes 1000 lines. A frozen legacy file can only shrink, and its limit must follow it
-down. Each target in `viky-stt`, `viky-tts` and `viky-meeting`, including integration tests,
-must start with `#![forbid(unsafe_code)]`.
+down. Each target of the crates listed in `NO_UNSAFE_CODE`, including integration tests,
+must start with `#![forbid(unsafe_code)]`. The same script holds one table of the dependencies each
+crate may have. It rejects exact version pins and checks that a TinyASR, daemon or microphone program
+links only its own modules.
+
+`make rust-fixtures` runs two programs outside the workspace. The
+[daemon fixture](../Tests/PackageFixtures/RustNative/daemon/src/main.rs) uses TinyASR without audio
+hardware and pins another `flate2` patch. The
+[desktop fixture](../Tests/PackageFixtures/RustNative/desktop/src/main.rs) records from an injected
+source and opens no device.
 
 The gate prepares the Rust XCFramework, runs the root Swift tests with strict target imports and builds the standalone
 [consumer package](../Tests/PackageFixtures/IndependentProducts/Package.swift). It then builds the
@@ -23,7 +31,8 @@ links a module outside its expected set. The recognition consumer must stay free
 cloud and TTS providers, and it runs a synthetic take through `RustSession` for a transcript with
 word timings. Run `make bridge` before `make check-consumers` on its own. Finally,
 `make bridge-test` checks the artifact, tests the bridge package and invokes the configured Swift
-probes. The gate uses synthetic audio and needs no downloaded models. The
+probes. `make check-release-links` is separate because it builds the consumers optimized. It fails when
+a program that does not use TinyASR ships its native code or pack list. The gate uses synthetic audio and needs no downloaded models. The
 [Makefile](../Makefile) owns both scenario lists.
 
 `make package-layout` checks import declarations in library, test and consumer targets against direct target and product edges. A direct product grants the modules exported by its listed targets, including names from resolved binary artifacts. The layout check reads those artifacts across platform slices so Linux also checks imports from Apple-only binaries. SDK and toolchain modules are outside this check. The fixtures in `scripts/test-package-layout.py` exercise direct and transitive source and binary imports, plus SDK imports. The layout and source lint checks use the SwiftParser and SwiftSyntax libraries shipped with the active Swift toolchain. The lint freeze matches exact source lines and occurrence counts by repository-relative path, so it works from a scratch checkout. A baseline record that no longer matches fails the check until it is removed, so the freeze only shrinks. The same holds for the frozen line limits of legacy Swift files over 1000 lines: a limit must follow its file down. Swift tests must not assert on elapsed wall-clock time. The source lint rejects a clock reading inside `#expect` or `#require`, and a variable set from one that an assertion uses within the next 6 lines. Drive time with an injected clock, a latch or a controlled expiry. A probe may print its timing.
@@ -81,11 +90,20 @@ the arm64 macOS binding.
 - **Exercise TinyASR locally.** After preparing the bridge, set `VIKY_TINYASR_MODEL_DIRECTORY`
   to an isolated directory containing the published compressed `en-ru-uk.tzf.gz`,
   `silero_vad.onnx.gz` and `tinylid.bin.gz` from the revision pinned in
-  [TinyASRPack](../Sources/VikyEngineAppleSupport/TinyASRPack.swift). Set `VIKY_TINYASR_AUDIO`
+  [catalog.json](../rust/crates/viky-tinyasr/catalog.json). Set `VIKY_TINYASR_AUDIO`
   to an isolated, clear 16 kHz mono WAV containing "fox", "dog" and "cloud". Run
   `swift test --package-path Bindings/Swift --explicit-target-dependency-import-check error --filter TinyASRTests`.
   The production provider reads those files offline. The smoke checks automatic and explicit
   English, one final result and native timings.
+- **Exercise TinyASR from Rust.** Set `VIKY_TINYASR_MODEL_DIR` to a copy of the same three files and
+  `VIKY_TINYASR_AUDIO` to the same speech as 32-bit float mono WAV at 16 kHz. Run
+  `cargo test --manifest-path rust/Cargo.toml --release --locked -p viky-tinyasr --test real_model -- --ignored`
+  for finished and live takes. With both variables set, `make rust-fixtures` also installs that pack
+  through a local transport, transcribes it live and removes it.
+- **Check Linux.** `bash scripts/check-linux.sh` runs both fixtures and the workspace tests in Debian
+  containers on arm64 and x86_64. Pass `arm64` or `amd64` for one of them. The daemon fixture runs before
+  any ALSA package is installed. The source is mounted read-only and the container is removed on exit.
+  The two TinyASR variables work here too. It needs Docker and network access for the image and crates.
 - **Exercise Cohere Transcribe 2 Nano.** On Apple silicon running macOS 26 or newer, set
   `VIKY_COHERE_NANO_MODEL_DIRECTORY` to an isolated copy of the four files listed in
   [CohereNanoArtifacts](../Sources/VikyEngineAppleCohereMetalSTT/CohereNanoArtifacts.swift)
@@ -114,10 +132,12 @@ the arm64 macOS binding.
   the separate 224,000-sample shared input budget. Record the charged sample peaks, sample budget
   release after session teardown and the probe process peak RSS in bytes. RSS includes allocator
   overhead. Both STT modes use a script and all audio is generated in-process.
-- **CI.** The [Rust engine workflow](../.github/workflows/rust-engine.yml) runs by manual dispatch.
-  Its Rust matrix targets arm64 macOS and x86_64 Windows and Linux. The Linux runner also runs
+- **CI.** The [Rust engine workflow](../.github/workflows/rust-engine.yml) runs on every push and pull request.
+  Its Rust matrix covers the whole workspace on arm64 macOS and x86_64 Linux, and the crates without
+  TinyASR or the C bridge on x86_64 Windows. The Linux runner also runs
   `python3 scripts/check-rust-source.py` from the repository root. It checks the Core dependency
-  graph alongside the synthetic CLI gate. The bridge job builds and runs tests and probes on
+  graph alongside the synthetic CLI gate. A second Linux job runs `scripts/check-linux.sh` on native
+  x86_64 and arm64 runners. The bridge job builds and runs tests and probes on
   arm64 macOS. A separate opt-in self-hosted job uses approved local inference fixtures. The
   workflow uploads per-scenario logs.
 - **Evidence and cleanup.** Keep the command logs and exit statuses. The builder removes its
