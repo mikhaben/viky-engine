@@ -182,7 +182,7 @@ Automated coverage includes [native capture filtering](../../Tests/VikyEngineApp
   a lock that the recipient or handler needs while cancelling.
 - `RustLocalSTTEngine` supports live previews for Parakeet and Cohere Transcribe 2 Nano.
   Nano repeatedly decodes the uncommitted audio on Metal. WhisperKit, the original Cohere
-  adapter, [TinyASRSTTEngine](../../Bindings/Swift/Sources/VikyRustRecognition/TinyASRSTTEngine.swift)
+  adapter, [TinyASRSTTEngine](../../Bindings/Swift/Sources/VikyRustTinyASR/TinyASRSTTEngine.swift)
   and `RustCloudSTTEngine` expect a completed take. TinyASR chooses one language per take
   from the installed pack. `RustRealtimeSTTEngine` handles OpenAI realtime STT.
   `RustCloudSTTEngine(wordTimings:)` returns the provider's word times for a take sent as one upload. It is off by
