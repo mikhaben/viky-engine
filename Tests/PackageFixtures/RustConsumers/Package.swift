@@ -20,6 +20,14 @@ let package = Package(
             ]
         ),
         .executableTarget(
+            name: "TinyASRConsumer",
+            dependencies: [
+                .product(name: "VikyEngineCore", package: "viky-engine"),
+                .product(name: "VikyEngineAppleSupport", package: "viky-engine"),
+                .product(name: "VikyRustTinyASR", package: "VikyRust"),
+            ]
+        ),
+        .executableTarget(
             name: "SpeechConsumer",
             dependencies: [
                 .product(name: "VikyEngineCore", package: "viky-engine"),

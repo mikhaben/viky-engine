@@ -1,6 +1,8 @@
 name: Rust engine
 
 on:
+  push:
+  pull_request:
   workflow_dispatch:
     inputs:
       local_fixtures:
@@ -25,10 +27,18 @@ jobs:
         include:
           - name: macOS arm64
             runner: macos-15
+            packages: --workspace --features viky-cli/local,viky-tinyasr/install
+            standalone: -p viky-stt -p viky-tts -p viky-meeting -p viky-tinyasr
           - name: Windows x86_64
             runner: windows-2025
+            packages: >-
+              -p viky-audio -p viky-cli -p viky-core -p viky-local -p viky-meeting -p viky-mic
+              -p viky-models -p viky-pcm -p viky-stt -p viky-tts --features viky-cli/local
+            standalone: -p viky-stt -p viky-tts -p viky-meeting
           - name: Linux x86_64
             runner: ubuntu-24.04
+            packages: --workspace --features viky-cli/local,viky-tinyasr/install
+            standalone: -p viky-stt -p viky-tts -p viky-meeting -p viky-tinyasr
     defaults:
       run:
         shell: bash
@@ -42,22 +52,30 @@ jobs:
           rustup default stable
           rustc -vV
 
-      - name: Check workspace lints and file length
+      - name: Install the ALSA headers
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libasound2-dev pkg-config
+
+      - name: Check workspace lints, dependencies and file length
         if: runner.os == 'Linux'
         working-directory: .
-        run: python3 scripts/check-rust-source.py
+        run: |
+          python3 scripts/check-rust-source.py
+          python3 scripts/generate-tinyasr-catalog.py --check
 
       - name: Check formatting
         run: cargo fmt --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets --locked --features viky-cli/local -- -D warnings
+        run: cargo clippy --all-targets --locked ${{ matrix.packages }} -- -D warnings
 
       - name: Test standalone providers with default features
-        run: cargo test --locked -p viky-stt -p viky-tts -p viky-meeting
+        run: cargo test --locked ${{ matrix.standalone }}
 
       - name: Test
-        run: cargo test --workspace --locked --features viky-cli/local
+        run: cargo test --locked ${{ matrix.packages }}
 
       - name: Keep Core free of host, vendor, inference and UI crates
         run: |
@@ -109,6 +127,24 @@ jobs:
           name: meeting-${{ matrix.runner }}
           path: ${{ runner.temp }}/rust-engine/meeting.log
           if-no-files-found: warn
+
+  linux-modules:
+    name: Linux modules (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+
+      - name: Run the fixtures and tests in a container
+        run: bash scripts/check-linux.sh ${{ matrix.arch }}
 
   swift-bridge:
     name: Swift bridge (macOS arm64)

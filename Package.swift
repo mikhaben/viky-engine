@@ -17,6 +17,7 @@ let package = Package(
         .library(name: "VikyEngineAppleFluidSTT", targets: ["VikyEngineAppleFluidSTT"]),
         .library(name: "VikyEngineAppleCohereMetalSTT", targets: ["VikyEngineAppleCohereMetalSTT"]),
         .library(name: "VikyEngineAppleWhisperSTT", targets: ["VikyEngineAppleWhisperSTT"]),
+        .library(name: "VikyEngineAppleTinyASRPacks", targets: ["VikyEngineAppleTinyASRPacks"]),
         .library(name: "VikyEngineAppleTTS", targets: ["VikyEngineAppleTTS"]),
         .library(name: "VikyEngineAppleTTSSupport", targets: ["VikyEngineAppleTTSSupport"]),
         .library(name: "VikyEngineAppleSystemTTS", targets: ["VikyEngineAppleSystemTTS"]),
@@ -72,6 +73,11 @@ let package = Package(
                 "VikyEngineAppleSupport",
             ],
             resources: [.process("Resources")],
+            swiftSettings: strictSwift
+        ),
+        .target(
+            name: "VikyEngineAppleTinyASRPacks",
+            dependencies: ["VikyEngineAppleSupport"],
             swiftSettings: strictSwift
         ),
         .target(
@@ -134,6 +140,7 @@ let package = Package(
                 "VikyEngineAppleCohereMetalSTT",
                 "VikyEngineAppleWhisperSTT",
                 "VikyEngineAppleDiarization",
+                "VikyEngineAppleTinyASRPacks",
             ],
             swiftSettings: strictSwift
         ),

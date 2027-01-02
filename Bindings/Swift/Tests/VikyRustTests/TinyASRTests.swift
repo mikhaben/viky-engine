@@ -4,7 +4,7 @@ import Testing
 import VikyEngineAppleSTT
 import VikyEngineAppleSupport
 import VikyEngineCore
-import VikyRustRecognition
+import VikyRustTinyASR
 
 struct TinyASRTests {
     @Test

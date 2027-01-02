@@ -1,0 +1,13 @@
+[package]
+name = "viky-daemon-fixture"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace]
+
+[dependencies]
+flate2 = "=1.1.9"
+viky-stt = { path = "../../../../rust/crates/viky-stt" }
+viky-tinyasr = { path = "../../../../rust/crates/viky-tinyasr", features = ["install"] }

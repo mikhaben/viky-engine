@@ -1,0 +1,13 @@
+[package]
+name = "viky-desktop-fixture"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.88"
+publish = false
+
+[workspace]
+
+[dependencies]
+viky-audio = { path = "../../../../rust/crates/viky-audio" }
+viky-mic = { path = "../../../../rust/crates/viky-mic" }
+viky-pcm = { path = "../../../../rust/crates/viky-pcm" }

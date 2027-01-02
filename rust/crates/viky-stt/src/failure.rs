@@ -7,6 +7,7 @@ pub mod code {
     pub const BAD_RESPONSE: &str = "bad-response";
     pub const CANCELLED: &str = "stt-cancelled";
     pub const INVALID_URL: &str = "stt-invalid-url";
+    pub const LIVE_WORKER_FAILED: &str = "stt-live-worker-failed";
     pub const MISSING_API_KEY: &str = "missing-api-key";
     pub const MISSING_MODEL: &str = "stt-missing-model";
     pub const NETWORK: &str = "network";

@@ -7,10 +7,12 @@ mod cloud;
 mod cloud_take;
 #[cfg(feature = "core")]
 mod core_conversions;
+mod engine;
 mod failure;
 mod hints;
 mod join;
 mod json;
+mod live_worker;
 mod local;
 mod payload;
 mod realtime;
@@ -34,11 +36,13 @@ pub use cloud::{
 pub use cloud_take::{
     AttemptId, CloudEffect, CloudTake, CloudTakeOptions, MAX_CONCURRENT_SEGMENTS,
 };
+pub use engine::{LiveSttEngine, LiveTake, Pcm, SttEngine};
 pub use failure::{Failure, code};
 pub use hints::{
     Hints, HintsSnapshot, LanguageSupport, PromptTerms, cleaned_terms, compose_prompt, keyterms,
 };
 pub use join::JoinStyle;
+pub use live_worker::{CancelToken, LiveWorker, PushRefusal, PushRejected};
 pub use local::{
     BatchStep, BatchTake, DecodeOutcome, DecodeRequest, LocalEngine, TRAILING_SILENCE_SAMPLES,
     is_prompt_echo,

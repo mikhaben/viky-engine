@@ -43,24 +43,45 @@ public struct TinyASRSTTEngine: STTEngine {
 
     public func transcribe(_ audio: STTAudioSource) -> AsyncThrowingStream<STTResult, Error> {
         let hints = hints.hints
-        return recognitionStream { _ in
-            let (samples, rate) = try audio.completeTake(for: "TinyASR")
-            guard rate == capabilities.wantsSampleRate else {
-                throw recognitionFailure(
-                    code: "stt-sample-rate-mismatch", message: "TinyASR requires 16,000 Hz audio, received \(rate) Hz")
+        return AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    continuation.yield(try await decode(audio, hints: hints))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
             }
-            if let language = hints.language,
-                !Self.languageSupport(for: pack).supports(language.replacingOccurrences(of: "_", with: "-"))
-            {
-                throw recognitionFailure(
-                    code: "stt-language-unsupported", message: "\(pack.name) does not support \(language)")
-            }
-            let use = try STTModelAccess.beginOperation(in: directory)
-            defer { use.finish() }
-            let model = try await TinyASRCache.shared.model(pack, directory: directory)
-            return try await model.decode(samples, hints: hints, candidates: pack.languageCodes)
+            continuation.onTermination = { _ in task.cancel() }
         }
     }
+
+    private func decode(_ audio: STTAudioSource, hints: STTHints) async throws -> STTResult {
+        guard case .samples(let samples, let rate) = audio else {
+            throw tinyASRFailure(
+                code: "stt-batch-only",
+                message: "TinyASR transcribes a complete take (capabilities.streaming == false); "
+                    + "pass STTAudioSource.samples")
+        }
+        guard rate == capabilities.wantsSampleRate else {
+            throw tinyASRFailure(
+                code: "stt-sample-rate-mismatch", message: "TinyASR requires 16,000 Hz audio, received \(rate) Hz")
+        }
+        if let language = hints.language,
+            !Self.languageSupport(for: pack).supports(language.replacingOccurrences(of: "_", with: "-"))
+        {
+            throw tinyASRFailure(
+                code: "stt-language-unsupported", message: "\(pack.name) does not support \(language)")
+        }
+        let use = try STTModelAccess.beginOperation(in: directory)
+        defer { use.finish() }
+        let model = try await TinyASRCache.shared.model(pack, directory: directory)
+        return try await model.decode(samples, hints: hints, candidates: pack.languageCodes)
+    }
+}
+
+private func tinyASRFailure(code: String, message: String) -> EngineFailure {
+    EngineFailure(module: .stt, kind: .recoverable, code: code, message: message)
 }
 
 private actor TinyASRCache {
@@ -71,7 +92,7 @@ private actor TinyASRCache {
         let file = pack.modelFile(in: directory)
         guard pack.isPresent(in: directory) else {
             if resident?.file == file { resident = nil }
-            throw recognitionFailure(code: "stt-model-missing", message: "Download the \(pack.name) TinyASR pack")
+            throw tinyASRFailure(code: "stt-model-missing", message: "Download the \(pack.name) TinyASR pack")
         }
         if let resident, resident.file == file { return resident.model }
         resident = nil
@@ -143,6 +164,6 @@ private final class TinyASRModel: Sendable {
 
     private static func failure(_ status: Int32, _ result: BridgeResult) -> EngineFailure {
         result.failure
-            ?? recognitionFailure(code: "stt-native-failed", message: "TinyASR returned bridge status \(status)")
+            ?? tinyASRFailure(code: "stt-native-failed", message: "TinyASR returned bridge status \(status)")
     }
 }
