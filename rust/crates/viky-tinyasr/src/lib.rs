@@ -5,6 +5,8 @@ mod engine;
 mod failure;
 mod files;
 mod finished;
+#[cfg(feature = "install")]
+pub mod install;
 mod language;
 mod live;
 mod provider;

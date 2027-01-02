@@ -6,9 +6,14 @@ rust-version = "1.89"
 description = "TinyASR speech recognition for Viky Engine"
 publish.workspace = true
 
+[features]
+install = ["dep:sha2", "dep:viky-models"]
+
 [dependencies]
 flate2 = "1.1.5"
+sha2 = { version = "0.11", optional = true }
 tinyasr = { path = "../../vendor/tinyasr" }
+viky-models = { workspace = true, optional = true }
 viky-stt.workspace = true
 
 [lints]

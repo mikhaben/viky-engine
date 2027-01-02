@@ -1,13 +1,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::SystemTime;
 
 use tinyasr::{Models, Options, Session, lid};
 use viky_stt::{Failure, HintsSnapshot, LiveSttEngine, LiveTake, Pcm, SttEngine, Transcript, code};
 
 use crate::catalog::Pack;
 use crate::failure::{LANGUAGE_UNSUPPORTED, MODEL_MISSING, check_cancelled, load_failed};
-use crate::files;
+use crate::files::{self, FileStamp};
 use crate::finished;
 use crate::language::Choice;
 use crate::live::{self, Backend, Recognizer};
@@ -28,8 +27,7 @@ struct Resident {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ModelFile {
     path: PathBuf,
-    bytes: u64,
-    modified: Option<SystemTime>,
+    stamp: FileStamp,
 }
 
 struct Hot<Key, Value>(Option<(Key, Arc<Value>)>);
@@ -190,18 +188,14 @@ impl<Provider: ModelProvider> Backend for TinyAsr<Provider> {
 
 impl ModelFile {
     fn read(path: PathBuf) -> Result<Self, Failure> {
-        let metadata = path.metadata().map_err(|error| {
+        let stamp = FileStamp::read(&path).map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 Failure::new(MODEL_MISSING, format!("TinyASR needs {}", path.display()))
             } else {
                 load_failed(&path, error)
             }
         })?;
-        Ok(Self {
-            bytes: metadata.len(),
-            modified: metadata.modified().ok(),
-            path,
-        })
+        Ok(Self { path, stamp })
     }
 }
 

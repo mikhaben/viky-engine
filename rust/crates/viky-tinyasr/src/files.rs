@@ -2,6 +2,7 @@ use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 use std::thread::available_parallelism;
+use std::time::SystemTime;
 
 use flate2::read::GzDecoder;
 use tinyasr::{Files, Models, lid};
@@ -12,6 +13,22 @@ use crate::failure::{MODEL_MISSING, load_failed};
 
 const MAX_INFLATED_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_THREADS: usize = 4;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    bytes: u64,
+    modified: Option<SystemTime>,
+}
+
+impl FileStamp {
+    pub(crate) fn read(path: &Path) -> io::Result<Self> {
+        let metadata = path.metadata()?;
+        Ok(Self {
+            bytes: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+}
 
 pub(crate) fn voice_activity(directory: &Path) -> Result<Vec<u8>, Failure> {
     inflate(&directory.join(VOICE_ACTIVITY.file))

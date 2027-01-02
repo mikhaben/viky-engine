@@ -10,4 +10,4 @@ publish = false
 [dependencies]
 flate2 = "=1.1.9"
 viky-stt = { path = "../../../../rust/crates/viky-stt" }
-viky-tinyasr = { path = "../../../../rust/crates/viky-tinyasr" }
+viky-tinyasr = { path = "../../../../rust/crates/viky-tinyasr", features = ["install"] }

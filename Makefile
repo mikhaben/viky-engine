@@ -28,9 +28,9 @@ rust-check:
 	python3 scripts/check-rust-source.py
 	python3 scripts/generate-tinyasr-catalog.py --check
 	cd rust && cargo fmt --check
-	cd rust && cargo clippy --workspace --all-targets --locked --features viky-cli/local -- -D warnings
-	cd rust && cargo test --locked -p viky-stt -p viky-tts -p viky-meeting
-	cd rust && cargo test --workspace --locked --features viky-cli/local
+	cd rust && cargo clippy --workspace --all-targets --locked --features viky-cli/local,viky-tinyasr/install -- -D warnings
+	cd rust && cargo test --locked -p viky-stt -p viky-tts -p viky-meeting -p viky-tinyasr
+	cd rust && cargo test --workspace --locked --features viky-cli/local,viky-tinyasr/install
 	cd rust && for scenario in $(RUST_SCENARIOS); do cargo run --locked -p viky-cli -- $$scenario || exit 1; done
 
 rust-fixtures:
