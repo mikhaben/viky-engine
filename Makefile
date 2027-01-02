@@ -1,11 +1,13 @@
-.PHONY: check package-layout check-consumers format-check swift-lint support-lint rust-check bridge bridge-check bridge-test
+.PHONY: check package-layout check-consumers format-check swift-lint support-lint rust-check rust-fixtures bridge bridge-check bridge-test
 
 RUST_SCENARIOS := turn audio cloud meeting
 BRIDGE_SCENARIOS := turn socket overlap activation pressure transcript speech meeting models
 BRIDGE_PACKAGE := Bindings/Swift
+RUST_FIXTURES := Tests/PackageFixtures/RustNative
 
 check: package-layout format-check swift-lint support-lint
 	$(MAKE) rust-check
+	$(MAKE) rust-fixtures
 	$(MAKE) bridge
 	VIKY_DIARIZATION_PROBE=0 swift test --disable-automatic-resolution --explicit-target-dependency-import-check error --no-parallel
 	$(MAKE) check-consumers
@@ -24,11 +26,17 @@ check-consumers:
 
 rust-check:
 	python3 scripts/check-rust-source.py
+	python3 scripts/generate-tinyasr-catalog.py --check
 	cd rust && cargo fmt --check
 	cd rust && cargo clippy --workspace --all-targets --locked --features viky-cli/local -- -D warnings
 	cd rust && cargo test --locked -p viky-stt -p viky-tts -p viky-meeting
 	cd rust && cargo test --workspace --locked --features viky-cli/local
 	cd rust && for scenario in $(RUST_SCENARIOS); do cargo run --locked -p viky-cli -- $$scenario || exit 1; done
+
+rust-fixtures:
+	cd $(RUST_FIXTURES)/daemon && cargo fmt --check
+	cd $(RUST_FIXTURES)/daemon && cargo clippy --locked -- -D warnings
+	cargo run --locked --manifest-path $(RUST_FIXTURES)/daemon/Cargo.toml
 
 bridge:
 	bash scripts/build-rust-bridge.sh

@@ -40,7 +40,7 @@ unsafe extern "C" fn ve_tinyasr_open(
                 unsafe { output.write(handle) };
                 VE_STATUS_OK
             }
-            Err(error) => deliver(context, reply, Err(error)),
+            Err(error) => deliver(context, reply, Err(error.into())),
         }
     })
 }
@@ -95,8 +95,11 @@ unsafe extern "C" fn ve_tinyasr_decode(
             &candidates,
             &prompt,
             &terms,
-            || cancelled.is_some_and(|check| check()),
+            &|| cancelled.is_some_and(|check| check()),
         );
+        let result = result
+            .map_err(EngineFailure::from)
+            .and_then(Transcript::try_from);
         deliver(context, reply, result)
     })
 }
@@ -140,3 +143,6 @@ fn deliver(context: *mut c_void, reply: Reply, result: Result<Transcript, Engine
 fn models() -> sync::MutexGuard<'static, BTreeMap<u64, Arc<Runtime>>> {
     MODELS.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(test)]
+mod tests;
