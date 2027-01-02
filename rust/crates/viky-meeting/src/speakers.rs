@@ -153,7 +153,7 @@ pub fn cosine_distance(left: &[f32], right: &[f32]) -> Option<f32> {
     }
     let dot: f32 = left.iter().zip(right).map(|(a, b)| a * b).sum();
     let norms = norm(left) * norm(right);
-    (norms > 0.0).then(|| 1.0 - dot / norms)
+    (norms > 0.0).then_some(1.0 - dot / norms)
 }
 
 pub(crate) fn normalized(mut vector: Vec<f32>) -> Vec<f32> {

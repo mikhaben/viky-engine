@@ -631,13 +631,13 @@ enum CloudRealtimeSpeech {
             closing connection: RealtimeConnection,
             operation: @escaping @Sendable () async throws -> T
         ) async throws -> T {
-            let timedOut = Mutex(false)
+            let timedOut = TimeoutFlag()
             do {
                 return try await withThrowingTaskGroup(of: T.self) { group in
                     group.addTask { try await operation() }
                     group.addTask {
                         try await Task.sleep(for: duration)
-                        timedOut.withLock { $0 = true }
+                        timedOut.raised.withLock { $0 = true }
                         await connection.close()
                         throw TimeoutError()
                     }
@@ -646,7 +646,7 @@ enum CloudRealtimeSpeech {
                     return result
                 }
             } catch {
-                if timedOut.withLock({ $0 }) { throw TimeoutError() }
+                if timedOut.raised.withLock({ $0 }) { throw TimeoutError() }
                 throw error
             }
         }
@@ -692,4 +692,8 @@ enum CloudRealtimeSpeech {
             return "evt_\(eventSequence)"
         }
     }
+}
+
+private final class TimeoutFlag: Sendable {
+    let raised = Mutex(false)
 }
