@@ -5,6 +5,7 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
     public let name: String
     public let languageCodes: [String]
     let model: Artifact
+    let common: [Artifact]
 
     public var downloadBytes: Int64 { artifacts.reduce(0) { $0 + $1.bytes } }
 
@@ -20,7 +21,7 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
         return artifacts.allSatisfy { $0.isPresent(in: directory) }
     }
 
-    var artifacts: [Artifact] { [model, Self.vad, Self.languageID] }
+    var artifacts: [Artifact] { [model] + common }
 
     struct Artifact: Hashable, Sendable {
         let fileName: String
@@ -56,10 +57,14 @@ public struct TinyASRPack: Hashable, Sendable, Identifiable {
         }
     }
 
-    init(_ id: String, _ name: String, _ languageCodes: [String], _ bytes: Int64, _ sha256: String) {
+    init(
+        _ id: String, _ name: String, _ languageCodes: [String], _ bytes: Int64, _ sha256: String,
+        common: [Artifact] = [vad, languageID]
+    ) {
         self.id = id
         self.name = name
         self.languageCodes = languageCodes
         model = Artifact("\(id).tzf.gz", bytes, sha256)
+        self.common = common
     }
 }

@@ -4,16 +4,29 @@ import VikyEngineCore
 
 public struct TinyASRProvisioner: ModelProvisioner {
     public let family = ModuleID(rawValue: "tinyasr")
+    private let packs: [TinyASRPack]
     private let root: URL
     private let evict: @Sendable (URL) async -> Void
     private let transfer: GGUFModelProvisioner.Transfer
+    private let link: Link
+
+    typealias Link = @Sendable (_ source: URL, _ destination: URL) throws -> Void
 
     public init(
         root: URL, evict: @escaping @Sendable (URL) async -> Void = { _ in },
         transfer: @escaping GGUFModelProvisioner.Transfer = GGUFModelProvisioner.urlSessionTransfer
     ) {
+        self.init(packs: TinyASRPack.catalog, root: root, evict: evict, transfer: transfer)
+    }
+
+    init(
+        packs: [TinyASRPack], root: URL, evict: @escaping @Sendable (URL) async -> Void = { _ in },
+        link: @escaping Link = Self.hardLink, transfer: @escaping GGUFModelProvisioner.Transfer
+    ) {
+        self.packs = packs
         self.root = root.standardizedFileURL
         self.evict = evict
+        self.link = link
         self.transfer = transfer
     }
 
@@ -53,6 +66,13 @@ public struct TinyASRProvisioner: ModelProvisioner {
                 for artifact in pack.artifacts {
                     try ModelInstallCoordinator.checkCancellation(module: .stt)
                     let destination = staging.appendingPathComponent(artifact.fileName)
+                    if pack.common.contains(artifact),
+                        try await reuse(artifact, from: packs.filter { $0.id != pack.id }, in: staging)
+                    {
+                        received += artifact.bytes
+                        bar.emit(Double(received) / Double(pack.downloadBytes), inSegment: 0)
+                        continue
+                    }
                     let prior = received
                     try await transfer(artifact.source, destination) { count in
                         let total = prior + min(max(0, count), artifact.bytes)
@@ -98,12 +118,45 @@ public struct TinyASRProvisioner: ModelProvisioner {
     }
 
     private func pack(for model: String) throws(EngineFailure) -> TinyASRPack {
-        guard let pack = TinyASRPack.catalog.first(where: { $0.id == model }) else {
+        guard let pack = packs.first(where: { $0.id == model }) else {
             throw EngineFailure(
                 module: .stt, kind: .recoverable, code: "model-unknown",
                 message: "\(model) is not in the TinyASR pack catalog")
         }
         return pack
+    }
+
+    private func reuse(
+        _ artifact: TinyASRPack.Artifact, from siblings: [TinyASRPack], in staging: URL
+    ) async throws -> Bool {
+        let destination = staging.appendingPathComponent(artifact.fileName)
+        for sibling in siblings where sibling.common.contains(artifact) {
+            guard await isInstalled(model: sibling.id) else { continue }
+            try ModelInstallCoordinator.checkCancellation(module: .stt)
+            let source = directory(for: sibling).appendingPathComponent(artifact.fileName)
+            do {
+                try linkOrCopy(source, to: destination)
+                try verify(artifact, in: staging)
+                return true
+            } catch {
+                try ModelProvisionerRemoval.remove(destination, module: .stt)
+            }
+        }
+        return false
+    }
+
+    private func linkOrCopy(_ source: URL, to destination: URL) throws {
+        do {
+            try link(source, destination)
+        } catch let error as POSIXError where [.ENOTSUP, .EMLINK].contains(error.code) {
+            try FileManager.default.copyItem(at: source, to: destination)
+        }
+    }
+
+    private static let hardLink: Link = { source, destination in
+        guard Darwin.link(source.path, destination.path) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private func verify(_ artifact: TinyASRPack.Artifact, in directory: URL) throws {
