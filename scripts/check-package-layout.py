@@ -46,6 +46,7 @@ def main() -> None:
     expected_products = {
         "VikyEngineCore": ["VikyEngineCore"],
         "VikyEngineAppleAudio": ["VikyEngineAppleAudio"],
+        "VikyEngineAppleDesktop": ["VikyEngineAppleDesktop"],
         "VikyEngineAppleSupport": ["VikyEngineAppleSupport"],
         "VikyEngineAppleSTT": ["VikyEngineAppleSTT"],
         "VikyEngineAppleTTS": ["VikyEngineAppleTTS"],
@@ -92,6 +93,8 @@ def main() -> None:
     expected_target_dependencies = {
         "VikyEngineCore": set(),
         "VikyEngineAppleAudio": {"VikyEngineCore", "VikyEngineAppleSupport"},
+        "VikyEngineAppleDesktop": set(),
+        "VikyEngineAppleDesktopTests": {"VikyEngineAppleDesktop"},
         "VikyEngineAppleSupport": {"VikyEngineCore"},
         "VikyEngineAppleFluidSupport": {"FluidAudio"},
         "VikyEngineAppleSTTSupport": {"VikyEngineCore", "VikyEngineAppleSupport"},

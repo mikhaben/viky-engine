@@ -9,6 +9,7 @@ let package = Package(
     products: [
         .library(name: "VikyEngineCore", targets: ["VikyEngineCore"]),
         .library(name: "VikyEngineAppleAudio", targets: ["VikyEngineAppleAudio"]),
+        .library(name: "VikyEngineAppleDesktop", targets: ["VikyEngineAppleDesktop"]),
         .library(name: "VikyEngineAppleSupport", targets: ["VikyEngineAppleSupport"]),
         .library(name: "VikyEngineAppleSTT", targets: ["VikyEngineAppleSTT"]),
         .library(name: "VikyEngineAppleSTTSupport", targets: ["VikyEngineAppleSTTSupport"]),
@@ -51,6 +52,7 @@ let package = Package(
             dependencies: ["VikyEngineCore", "VikyEngineAppleSupport"],
             swiftSettings: strictSwift
         ),
+        .target(name: "VikyEngineAppleDesktop", swiftSettings: strictSwift),
         .target(
             name: "VikyEngineAppleSupport",
             dependencies: ["VikyEngineCore"],
@@ -210,6 +212,8 @@ let package = Package(
             swiftSettings: strictSwift
         ),
         .testTarget(name: "VikyEngineCoreTests", dependencies: ["VikyEngineCore"], swiftSettings: strictSwift),
+        .testTarget(
+            name: "VikyEngineAppleDesktopTests", dependencies: ["VikyEngineAppleDesktop"], swiftSettings: strictSwift),
         .testTarget(
             name: "VikyEngineAppleCohereMetalSTTTests",
             dependencies: [

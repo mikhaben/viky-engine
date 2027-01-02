@@ -13,6 +13,10 @@ let package = Package(
             dependencies: [.product(name: "VikyEngineAppleAudio", package: "viky-engine")]
         ),
         .executableTarget(
+            name: "DesktopConsumer",
+            dependencies: [.product(name: "VikyEngineAppleDesktop", package: "viky-engine")]
+        ),
+        .executableTarget(
             name: "SupportConsumer",
             dependencies: [.product(name: "VikyEngineAppleSupport", package: "viky-engine")]
         ),
